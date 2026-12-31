@@ -1,7 +1,7 @@
 blood, 52 lines, partial: false
 4 constant MAX_SECTIONS @4 | priv const MAX_SECTIONS: u32
 5 constant TITLE @5 | pub const TITLE: str
-8 struct Section @8 | pub struct Section
+8 struct Section @8 doc 7 | pub struct Section
 10-13 enum Outcome @10 | pub enum Outcome
 15-17 trait Render @15 | pub trait Render
   16 method render @16 | fn render(self) -> str

@@ -2,15 +2,16 @@
 //!
 //! Every file first gets its own line. Then all files are opened level by level, as long as
 //! there is room, so that a large file costs its own details before it costs other files their
-//! place. What does not fit is counted, never dropped silently.
+//! place. Fields and other stored state come last: a method says more about a type than one of
+//! its fields. What does not fit is counted, never dropped silently.
 
 use crate::output::{OutlineFile, OutlineSymbol};
 use symcut_core::{FileOutline, Symbol};
 
 /// A common estimate for source code and English.
 const BYTES_PER_TOKEN: usize = 4;
-/// Kept free for the closing line, or for the JSON around the files.
-const RESERVED_BYTES: usize = 240;
+/// Kept free for the closing lines, or for the JSON around the files.
+const RESERVED_BYTES: usize = 280;
 
 /// The form in which the outline will be printed, which decides what a line costs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,15 @@ pub(crate) struct Space {
     pub(crate) lines: usize,
     pub(crate) tokens: usize,
     pub(crate) depth: usize,
+}
+
+/// What fits, and how much was left out entirely.
+#[derive(Debug, Default)]
+pub(crate) struct Fitted {
+    pub(crate) files: Vec<OutlineFile>,
+    pub(crate) omitted_files: usize,
+    /// Top-level definitions of the files that are shown.
+    pub(crate) omitted_symbols: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -55,17 +65,38 @@ impl Room {
     }
 }
 
-/// How much of a file is shown.
-struct Plan {
-    /// Levels that are shown in full.
-    levels: usize,
-    /// The number of top-level definitions shown when not even the first level fits.
-    first: usize,
-    costs: Vec<Cost>,
+/// What the definitions on one level cost.
+#[derive(Clone, Copy, Debug, Default)]
+struct Level {
+    code: Cost,
+    /// Fields and other stored state.
+    state: Cost,
 }
 
-/// Returns the files that fit, and how many files and definitions were left out entirely.
-pub(crate) fn fit(files: Vec<FileOutline>, space: Space, form: Form) -> (Vec<OutlineFile>, usize) {
+/// How much of a file is shown.
+#[derive(Default)]
+struct Plan {
+    /// Levels whose code is shown.
+    levels: usize,
+    /// Whether the stored state below the shown definitions is shown as well.
+    state: bool,
+    /// The number of top-level definitions shown when not even the first level fits.
+    first: usize,
+    costs: Vec<Level>,
+}
+
+impl Plan {
+    /// The cost of the stored state directly below the definitions that are shown.
+    fn state_cost(&self) -> Cost {
+        let mut total = Cost::default();
+        for level in self.costs.iter().take(self.levels + 1) {
+            total.add(level.state);
+        }
+        total
+    }
+}
+
+pub(crate) fn fit(files: Vec<FileOutline>, space: Space, form: Form) -> Fitted {
     let bytes = space
         .tokens
         .saturating_mul(BYTES_PER_TOKEN)
@@ -74,85 +105,114 @@ pub(crate) fn fit(files: Vec<FileOutline>, space: Space, form: Form) -> (Vec<Out
         lines: space.lines,
         bytes,
     };
-    let mut omitted = 0;
+    let mut fitted = Fitted::default();
     let mut planned: Vec<(FileOutline, Plan)> = Vec::new();
     for file in files {
         if room.take(header_cost(&file, form)) {
             let mut costs = Vec::new();
             measure(&file.outline.symbols, 0, form, &mut costs);
             costs.truncate(space.depth);
-            planned.push((
-                file,
-                Plan {
-                    levels: 0,
-                    first: 0,
-                    costs,
-                },
-            ));
+            let plan = Plan {
+                costs,
+                ..Plan::default()
+            };
+            planned.push((file, plan));
         } else {
-            omitted += 1;
+            fitted.omitted_files += 1;
         }
     }
-    let deepest = planned
-        .iter()
-        .map(|(_, plan)| plan.costs.len())
-        .max()
-        .unwrap_or(0);
-    for level in 0..deepest {
+    let deepest = planned.iter().map(|(_, plan)| plan.costs.len()).max();
+    for level in 0..deepest.unwrap_or(0) {
         for (_, plan) in planned.iter_mut().filter(|(_, plan)| plan.levels == level) {
-            if plan.costs.get(level).is_some_and(|cost| room.take(*cost)) {
+            let cost = plan.costs.get(level).map(|cost| cost.code);
+            if cost.is_some_and(|cost| room.take(cost)) {
                 plan.levels += 1;
             }
         }
     }
-    for (file, plan) in planned.iter_mut().filter(|(_, plan)| plan.levels == 0) {
-        let mut top = file.outline.symbols.iter().filter(|s| !s.detail);
-        plan.first = top
-            .by_ref()
-            .take_while(|s| room.take(symbol_cost(s, 0, form)))
-            .count();
+    for (file, plan) in &mut planned {
+        if plan.levels > 0 {
+            plan.state = room.take(plan.state_cost());
+        } else {
+            let mut top = file.outline.symbols.iter().filter(|s| !s.detail);
+            plan.first = top
+                .by_ref()
+                .take_while(|s| room.take(symbol_cost(s, 0, form)))
+                .count();
+        }
     }
-    let shown: Vec<OutlineFile> = planned
-        .into_iter()
-        .map(|(file, plan)| show(file, &plan))
-        .collect();
-    let cut: usize = shown.iter().map(|file| file.omitted).sum();
-    (shown, omitted + cut)
+    let shown = planned.into_iter().map(|(file, plan)| show(file, &plan));
+    fitted.files = shown.collect();
+    fitted.omitted_symbols = fitted.files.iter().map(|file| file.omitted).sum();
+    fitted
 }
 
 fn show(file: FileOutline, plan: &Plan) -> OutlineFile {
+    let depth = plan.costs.len();
     let top = file.outline.symbols.iter().filter(|s| !s.detail);
     let total = top.clone().count();
-    let (count, levels) = if plan.levels == 0 {
-        (plan.first, 1)
+    let (count, open) = if plan.levels == 0 {
+        (plan.first, Open::default())
     } else {
-        (total, plan.levels)
+        let state = plan.state.then_some(depth.saturating_sub(1));
+        let open = Open {
+            code: plan.levels - 1,
+            state: state.unwrap_or(0),
+        };
+        (total, open)
     };
     OutlineFile {
         path: file.path,
         language: file.language.name(),
         lines: file.outline.lines,
         partial: file.outline.partial,
-        symbols: top.take(count).map(|s| open(s, levels)).collect(),
+        symbols: top.take(count).map(|s| convert(s, open)).collect(),
         omitted: total - count,
     }
 }
 
-/// Converts a symbol with `levels` levels, counting its own.
-fn open(symbol: &Symbol, levels: usize) -> OutlineSymbol {
-    let is_open = levels > 1 && !symbol.folded;
-    let children = symbol
-        .outlined()
-        .filter(|_| is_open)
-        .map(|child| open(child, levels - 1));
+/// How many levels below a symbol are shown.
+#[derive(Clone, Copy, Default)]
+struct Open {
+    code: usize,
+    state: usize,
+}
+
+impl Open {
+    fn shows(self, child: &Symbol) -> bool {
+        if child.stored {
+            self.state > 0
+        } else {
+            self.code > 0
+        }
+    }
+
+    fn below(self) -> Self {
+        Self {
+            code: self.code.saturating_sub(1),
+            state: self.state.saturating_sub(1),
+        }
+    }
+}
+
+fn convert(symbol: &Symbol, open: Open) -> OutlineSymbol {
+    let (mut children, mut folded) = (Vec::new(), 0);
+    for child in symbol.outlined() {
+        if open.shows(child) && !symbol.folded {
+            children.push(convert(child, open.below()));
+        } else {
+            folded += 1 + nested(child);
+        }
+    }
     OutlineSymbol {
         kind: symbol.kind.as_str(),
         name: symbol.name.clone(),
+        attrs: symbol.attrs.clone(),
         signature: symbol.signature.clone(),
         start: symbol.span.start,
         end: symbol.span.end,
-        children: children.collect(),
-        folded: if is_open { 0 } else { nested(symbol) },
+        children,
+        folded,
     }
 }
 
@@ -162,13 +222,19 @@ fn nested(symbol: &Symbol) -> usize {
 }
 
 /// Adds the cost of each level to `costs`.
-fn measure(symbols: &[Symbol], level: usize, form: Form, costs: &mut Vec<Cost>) {
+fn measure(symbols: &[Symbol], level: usize, form: Form, costs: &mut Vec<Level>) {
     for symbol in symbols.iter().filter(|s| !s.detail) {
         if costs.len() <= level {
-            costs.resize(level + 1, Cost::default());
+            costs.resize(level + 1, Level::default());
         }
-        if let Some(cost) = costs.get_mut(level) {
-            cost.add(symbol_cost(symbol, level, form));
+        if let Some(total) = costs.get_mut(level) {
+            let cost = symbol_cost(symbol, level, form);
+            // At the top there is nothing to fold a symbol into, so all count as code.
+            if symbol.stored && level > 0 {
+                total.state.add(cost);
+            } else {
+                total.code.add(cost);
+            }
         }
         if !symbol.folded {
             measure(&symbol.children, level + 1, form, costs);
@@ -190,11 +256,14 @@ fn header_cost(file: &FileOutline, form: Form) -> Cost {
 
 /// An upper bound: assumes that nested definitions are folded and counted.
 fn symbol_cost(symbol: &Symbol, level: usize, form: Form) -> Cost {
+    let attributes: usize = symbol.attrs.iter().map(|a| a.len() + 1).sum();
     let bytes = match form {
-        Form::Text => level + symbol.signature.len() + " 12345-12345  (+12345)\n".len(),
+        Form::Text => {
+            level + attributes + symbol.signature.len() + " 12345-12345  (+12345)\n".len()
+        }
         Form::Json => {
-            let row = serde_json::to_string(&open(symbol, 1)).map_or(0, |json| json.len());
-            row + r#","children":[],"#.len()
+            let row = serde_json::to_string(&convert(symbol, Open::default()));
+            row.map_or(0, |json| json.len()) + r#","children":[],"#.len()
         }
     };
     Cost { lines: 1, bytes }

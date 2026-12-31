@@ -5,7 +5,8 @@
 
 use std::{borrow::Cow, fmt};
 
-/// A pattern for one component of a path. Written in lowercase, matched in any letter case.
+/// A pattern for one component of a path, or for a file in a certain directory. Written in
+/// lowercase, matched in any letter case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Rule {
@@ -19,10 +20,13 @@ pub enum Rule {
     Between(&'static str, &'static str),
     /// `*word*`
     Contains(&'static str),
+    /// `directory/name`, for a name that is harmless elsewhere.
+    Within(&'static str, &'static str),
 }
 
 impl Rule {
-    fn matches(self, folded: &str) -> bool {
+    /// `parent` is the name of the directory, when it is known.
+    fn matches(self, parent: Option<&str>, folded: &str) -> bool {
         match self {
             Self::Exact(name) => folded == name,
             Self::Prefix(start) => folded.starts_with(start),
@@ -31,6 +35,7 @@ impl Rule {
                 .strip_prefix(start)
                 .is_some_and(|rest| rest.ends_with(end)),
             Self::Contains(word) => folded.contains(word),
+            Self::Within(directory, name) => parent == Some(directory) && folded == name,
         }
     }
 }
@@ -44,6 +49,7 @@ impl fmt::Display for Rule {
             Self::Suffix(end) => write!(f, "*{end}"),
             Self::Between(start, end) => write!(f, "{start}*{end}"),
             Self::Contains(word) => write!(f, "*{word}*"),
+            Self::Within(directory, name) => write!(f, "{directory}/{name}"),
         }
     }
 }
@@ -55,13 +61,23 @@ pub const ALWAYS_DENIED: &[Rule] = &[
     Rule::Exact(".gnupg"),
     Rule::Exact(".git"),
     Rule::Exact(".codex"),
+    Rule::Exact(".claude"),
+    Rule::Prefix(".claude.json"),
     Rule::Exact(".kube"),
     Rule::Exact(".docker"),
     Rule::Exact("keychains"),
     Rule::Exact(".netrc"),
+    Rule::Exact("_netrc"),
     Rule::Exact(".npmrc"),
     Rule::Exact(".pypirc"),
+    Rule::Exact(".pgpass"),
+    Rule::Exact(".my.cnf"),
     Rule::Exact(".htpasswd"),
+    Rule::Exact(".vault-token"),
+    Rule::Exact(".s3cfg"),
+    Rule::Exact(".boto"),
+    Rule::Exact(".dockercfg"),
+    Rule::Within("gh", "hosts.yml"),
     Rule::Prefix(".env"),
     Rule::Suffix(".env"),
     Rule::Prefix(".secret"),
@@ -89,6 +105,10 @@ pub const ALWAYS_DENIED: &[Rule] = &[
     Rule::Exact("credentials.json"),
     Rule::Exact("secrets.json"),
     Rule::Between("service-account", ".json"),
+    Rule::Suffix(".tfstate"),
+    Rule::Contains(".tfstate."),
+    Rule::Suffix(".tfvars"),
+    Rule::Suffix(".tfvars.json"),
 ];
 
 /// Tier 2: refused below the root unless the file is source code. `SecretStore.swift` is code,
@@ -98,18 +118,27 @@ pub const DENIED_UNLESS_SOURCE: &[Rule] = &[Rule::Contains("secret"), Rule::Cont
 /// True for a name that no part of a path may have.
 #[must_use]
 pub fn is_always_denied(name: &str) -> bool {
-    matches_any(ALWAYS_DENIED, name)
+    matches_any(ALWAYS_DENIED, None, name)
+}
+
+/// Like [`is_always_denied`], for a name whose directory is known. Only this finds the names
+/// that are secret in one place and harmless in others, such as `gh/hosts.yml`.
+#[must_use]
+pub fn is_always_denied_in(directory: &str, name: &str) -> bool {
+    matches_any(ALWAYS_DENIED, Some(directory), name)
 }
 
 /// True for a name that rules out everything but source code at or below it.
 #[must_use]
 pub fn is_denied_unless_source(name: &str) -> bool {
-    matches_any(DENIED_UNLESS_SOURCE, name)
+    matches_any(DENIED_UNLESS_SOURCE, None, name)
 }
 
-fn matches_any(rules: &[Rule], name: &str) -> bool {
+fn matches_any(rules: &[Rule], directory: Option<&str>, name: &str) -> bool {
     let folded = fold(name);
-    rules.iter().any(|rule| rule.matches(&folded))
+    let directory = directory.map(fold);
+    let mut rules = rules.iter();
+    rules.any(|rule| rule.matches(directory.as_deref(), &folded))
 }
 
 /// Folds names the way case-insensitive file systems compare them, so that `.ENV`, `.ſsh`
@@ -155,15 +184,29 @@ mod tests {
             ".gnupg",
             ".git",
             ".codex",
+            ".claude",
+            ".claude.json",
+            ".Claude.json.backup",
             ".kube",
             ".docker",
+            ".dockercfg",
             "Keychains",
             "login.keychain-db",
             "old.keychain",
             ".netrc",
+            "_netrc",
             ".npmrc",
             ".pypirc",
+            ".pgpass",
+            ".my.cnf",
             ".htpasswd",
+            ".vault-token",
+            ".s3cfg",
+            ".boto",
+            "terraform.tfstate",
+            "terraform.tfstate.backup",
+            "prod.TFVARS",
+            "prod.auto.tfvars.json",
             "id_rsa.pub",
             "id_ed25519",
             "id_ecdsa_sk",
@@ -206,9 +249,23 @@ mod tests {
             "service-account.ts",
             "author.json",
             "straße.rs",
+            "claude.rs",
+            "netrc.go",
+            "tfstate.go",
+            "tfvars.py",
+            "hosts.yml",
         ] {
             assert!(!is_always_denied(name), "{name}");
         }
+    }
+
+    #[test]
+    fn some_names_are_denied_in_one_directory_only() {
+        assert!(is_always_denied_in("gh", "hosts.yml"));
+        assert!(is_always_denied_in("GH", "Hosts.yml"));
+        assert!(!is_always_denied_in("ansible", "hosts.yml"));
+        assert!(!is_always_denied_in("gh", "hosts.go"));
+        assert!(is_always_denied_in("anywhere", ".env"));
     }
 
     #[test]
@@ -216,7 +273,7 @@ mod tests {
         for name in [
             "my-secrets.yaml",
             "aws_CREDENTIAL",
-            "secret.tfvars",
+            "secret.toml",
             "SecretStore.swift",
         ] {
             assert!(is_denied_unless_source(name), "{name}");

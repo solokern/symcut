@@ -24,7 +24,7 @@ Linux build.
 
 | After changing | Run | Then |
 |---|---|---|
-| What an outline contains | `UPDATE_GOLDEN=1 cargo test -p symcut-core --test golden` | Read the difference |
+| What an outline contains | `UPDATE_GOLDEN=1 cargo test --workspace --test golden --test frameworks` | Read the difference |
 | JSON output | `UPDATE_SCHEMA=1 cargo test -p symcut --test contract` | Check that fields were only added |
 | Speed or size of output | `benches/run.sh --update` | Commit the table in `README.md` |
 

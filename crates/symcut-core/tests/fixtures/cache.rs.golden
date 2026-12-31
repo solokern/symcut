@@ -1,34 +1,34 @@
 rust, 187 lines, partial: false
 10 module metrics @10 | pub mod metrics
 11 ~module internal @11 | mod internal
-14 constant DEFAULT_CAPACITY @14 | pub const DEFAULT_CAPACITY: usize
+14 constant DEFAULT_CAPACITY @14 doc 13 | pub const DEFAULT_CAPACITY: usize
 15 constant BANNER @15 | static BANNER: &str
 17 type Result @17 | pub type Result<T, E = CacheError> = std::result::Result<T, E>
-19-25 enum CacheError @21 | pub enum CacheError
-  22 ~field Full @22 | Full
+19-25 enum CacheError @21 | #[derive(Debug, Clone, PartialEq, Eq)] #[non_exhaustive] pub enum CacheError
+  22 =field Full @22 | Full { capacity: usize }
     22 ~field capacity @22 | capacity: usize
-  23 ~field Expired @23 | Expired
-  24 ~field Poisoned @24 | Poisoned
+  23 =field Expired @23 | Expired(Duration)
+  24 =field Poisoned @24 | Poisoned
 27-35 impl CacheError @27 | impl fmt::Display for CacheError
   28-34 method fmt @28 | fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
 37-41 struct Entry @37 | struct Entry<V>
-  38 ~field value @38 | value: V
-  39 ~field inserted @39 | inserted: Instant
-  40 ~field last_used @40 | last_used: u64
+  38 =field value @38 | value: V
+  39 =field inserted @39 | inserted: Instant
+  40 =field last_used @40 | last_used: u64
 43-51 trait Clock @43 | pub trait Clock
   44 type Instant @44 | type Instant: Copy
   46 method now @46 | fn now(&self) -> Instant
   48-50 method elapsed @48 | fn elapsed(&self, since: Instant) -> Duration
-53-54 struct SystemClock @54 | pub struct SystemClock
+53-54 struct SystemClock @54 | #[derive(Debug, Default, Clone, Copy)] pub struct SystemClock
 56-62 impl SystemClock @56 | impl Clock for SystemClock
   57 type Instant @57 | type Instant = Instant
   59-61 method now @59 | fn now(&self) -> Instant
-65-71 struct LruCache @65 | pub struct LruCache<K, V, C = SystemClock>
-  66 ~field entries @66 | entries: HashMap<K, Entry<V>>
-  67 ~field capacity @67 | capacity: usize
-  68 ~field time_to_live @68 | time_to_live: Option<Duration>
-  69 ~field tick @69 | tick: u64
-  70 ~field clock @70 | clock: C
+65-71 struct LruCache @65 doc 64 | pub struct LruCache<K, V, C = SystemClock>
+  66 =field entries @66 | entries: HashMap<K, Entry<V>>
+  67 =field capacity @67 | capacity: usize
+  68 =field time_to_live @68 | time_to_live: Option<Duration>
+  69 =field tick @69 | tick: u64
+  70 =field clock @70 | clock: C
 73-81 impl LruCache @73 | impl<K, V> LruCache<K, V> where K: Eq + Hash + Clone
   77-80 method new @78 | pub fn new(capacity: usize) -> Self
 83-155 impl LruCache @83 | impl<K, V, C> LruCache<K, V, C> where K: Eq + Hash + Clone, C: Clock
@@ -40,7 +40,7 @@ rust, 187 lines, partial: false
   136-146 method insert_with @136 | pub async fn insert_with<F, Fut>(&mut self, key: K, load: F) -> Result<&V> where F: FnOnce(&K) -> Fut, Fut: Future<Output = Result<V>>
   148-150 method len @148 | pub fn len(&self) -> usize
   152-154 method is_empty @152 | pub fn is_empty(&self) -> bool
-157-164 macro cache @158 | macro_rules! cache
-166-187 module tests folded @167 | mod tests
-  170-179 function evicts_the_least_recently_used @171 | fn evicts_the_least_recently_used()
-  181-186 function expires @182 | fn expires()
+157-164 macro cache @158 | #[macro_export] macro_rules! cache
+166-187 module tests folded @167 | #[cfg(test)] mod tests
+  170-179 function evicts_the_least_recently_used @171 | #[test] fn evicts_the_least_recently_used()
+  181-186 function expires @182 | #[test] fn expires()

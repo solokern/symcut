@@ -1,6 +1,7 @@
 //! Errors with stable, machine-readable codes.
 
-use std::io;
+use crate::Located;
+use std::{fmt::Write, io};
 
 /// A `Result` whose error is [`Error`] unless stated otherwise.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -24,8 +25,8 @@ pub enum Error {
         symbol: String,
         /// The file that was searched.
         path: String,
-        /// Names in the file that look alike.
-        similar: Vec<String>,
+        /// Definitions in the file with a similar name, most similar first.
+        similar: Vec<Located>,
         /// The grammar met syntax it could not read, so the symbol may still exist.
         partial: bool,
     },
@@ -95,6 +96,15 @@ pub enum Error {
         /// The text as given.
         symbol: String,
     },
+    /// A directory brings its own rules, and they cannot be read. See
+    /// [`Policy::local_rules`](crate::Policy::local_rules).
+    #[error("{path}: {reason}")]
+    InvalidRules {
+        /// The file with the rules.
+        path: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// An ignore or deny pattern is malformed, or tries to re-include paths.
     #[error("bad pattern `{pattern}`: {reason}")]
     InvalidPattern {
@@ -131,18 +141,19 @@ impl Error {
             Self::UnknownLanguage { .. } => "UNKNOWN_LANGUAGE",
             Self::InvalidSymbol { .. } => "INVALID_SYMBOL",
             Self::InvalidPattern { .. } => "INVALID_PATTERN",
+            Self::InvalidRules { .. } => "INVALID_CONFIG",
         }
     }
 }
 
-fn hint(similar: &[String], partial: bool) -> String {
+fn hint(similar: &[Located], partial: bool) -> String {
     let mut hint = String::new();
     if partial {
         hint.push_str(" (some syntax was not understood)");
     }
-    if !similar.is_empty() {
-        hint.push_str("; similar: ");
-        hint.push_str(&similar.join(", "));
+    for (index, found) in similar.iter().enumerate() {
+        let lead = if index == 0 { "; similar:" } else { "," };
+        let _ = write!(hint, "{lead} {} ({})", found.name, found.span);
     }
     hint
 }

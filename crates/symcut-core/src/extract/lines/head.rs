@@ -36,12 +36,14 @@ pub(super) struct Head {
 impl Scanner<'_> {
     /// Reads a declaration from `from` on. `is_function` allows a C++ initializer list.
     pub(super) fn head(&mut self, from: usize, limit: usize, is_function: bool) -> Head {
+        let is_c_like = matches!(self.language, Language::C | Language::Cpp | Language::Java);
         let mut depth = 0usize;
         // Where a C++ initializer list starts.
         let mut initializers = None;
         let mut at = from;
         while at < limit {
             let Some(byte) = self.byte(at) else { break };
+            self.step(1);
             match byte {
                 b'(' | b'[' => depth += 1,
                 b')' | b']' => depth = depth.saturating_sub(1),
@@ -90,12 +92,17 @@ impl Scanner<'_> {
                         end,
                     };
                 }
-                b'\n' if self.newline_ends(at, limit) => {
-                    return Head {
-                        signature_end: at,
-                        body: None,
-                        end: at,
+                // C, C++ and Java end declarations with `;` or a body, the others with the line.
+                b'\n' if !is_c_like => {
+                    let Some(next) = self.next_if(at, limit, CONTINUATIONS) else {
+                        return Head {
+                            signature_end: at,
+                            body: None,
+                            end: at,
+                        };
                     };
+                    at = next;
+                    continue;
                 }
                 _ => {}
             }
@@ -113,6 +120,7 @@ impl Scanner<'_> {
         let mut depth = 0usize;
         let mut at = from;
         while at < limit {
+            self.step(1);
             match self.byte(at) {
                 Some(b'(' | b'[') => depth += 1,
                 Some(b')' | b']') => depth = depth.saturating_sub(1),
@@ -121,7 +129,13 @@ impl Scanner<'_> {
                     continue;
                 }
                 Some(b';') if depth == 0 => return at + 1,
-                Some(b'\n') if depth == 0 && !self.next_is(at, limit, &[".", "?."]) => return at,
+                Some(b'\n') if depth == 0 => match self.next_if(at, limit, &[".", "?."]) {
+                    Some(next) => {
+                        at = next;
+                        continue;
+                    }
+                    None => return at,
+                },
                 _ => {}
             }
             at += 1;
@@ -140,15 +154,11 @@ impl Scanner<'_> {
         close.unwrap_or(limit).min(limit)
     }
 
-    /// C, C++ and Java end declarations with `;` or a body, the others with the line.
-    fn newline_ends(&self, at: usize, limit: usize) -> bool {
-        !matches!(self.language, Language::C | Language::Cpp | Language::Java)
-            && !self.next_is(at, limit, CONTINUATIONS)
-    }
-
-    fn next_is(&self, at: usize, limit: usize, options: &[&str]) -> bool {
+    /// Where the text after the white space at `at` starts, when it starts with an option.
+    fn next_if(&self, at: usize, limit: usize, options: &[&str]) -> Option<usize> {
         let rest = self.masked.get(at..limit).unwrap_or_default().trim_start();
-        options.iter().any(|option| rest.starts_with(option))
+        let continues = options.iter().any(|option| rest.starts_with(option));
+        continues.then_some(limit - rest.len())
     }
 
     fn is_comparison(&self, at: usize) -> bool {

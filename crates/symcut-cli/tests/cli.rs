@@ -40,6 +40,7 @@ fn outline_prints_signatures_and_ranges() {
     let expected = "\
 src/store.rs (17 lines, rust)
  1-3 pub struct Store
+  2 items: Vec<u32>
  5-13 impl Store
   6-8 pub fn open() -> Self
   10-12 pub fn len(&self) -> usize
@@ -76,6 +77,46 @@ src/store.rs:10-12 method Store.len
         run.out
             .starts_with("src/store.rs:15-17 function main (showing 14-17)\n\n")
     );
+}
+
+#[test]
+fn a_file_without_an_extension_needs_a_language() {
+    let project = Project::new(&[("bin/deploy", "#!/bin/sh\ndeploy() {\n  scp a b:\n}\n")]);
+    let lang = ["--lang", "shell"];
+    let outline = project.run(&[&["outline", "bin/deploy"], &lang[..]].concat());
+    assert_eq!(outline.out, "bin/deploy (4 lines, shell)\n 2-4 deploy()\n");
+    let slice = &["slice", "bin/deploy", "deploy"];
+    let run = project.run(&[slice, &lang[..]].concat());
+    let expected = "bin/deploy:2-4 function deploy\ndeploy() {\n  scp a b:\n}\n";
+    assert_eq!((run.code, run.out.as_str()), (0, expected), "{}", run.err);
+    let run = project.run(slice);
+    assert_eq!(run.code, 2);
+    assert!(run.err.contains("UNKNOWN_LANGUAGE"), "{}", run.err);
+    // The extension knows better.
+    let run = store().run(&["slice", "src/store.rs", "Store.len", "--lang", "shell"]);
+    assert_eq!(run.code, 0);
+}
+
+#[test]
+fn a_missing_symbol_comes_with_suggestions() {
+    for (symbol, name, start, end) in [
+        ("Store.oepn", "Store.open", 6, 8),
+        ("store.LEN", "Store.len", 10, 12),
+        ("mian", "main", 15, 17),
+    ] {
+        let run = store().run(&["slice", "src/store.rs", symbol, "--json"]);
+        assert_eq!(run.code, 1);
+        let similar = &run.json()["error"]["similar"][0];
+        assert_eq!(similar["name"], name);
+        assert_eq!(
+            (&similar["start"], &similar["end"]),
+            (&start.into(), &end.into())
+        );
+        let shown = format!("{name} ({start}-{end})");
+        assert!(run.err.contains(&shown), "{}", run.err);
+    }
+    let run = store().run(&["slice", "src/store.rs", "unrelated", "--json"]);
+    assert_eq!(run.json()["error"].get("similar"), None);
 }
 
 #[test]
@@ -210,7 +251,9 @@ fn what_does_not_fit_is_counted() {
             })
             .sum()
     };
-    assert_eq!(all["omitted"], 0);
+    for omitted in ["omitted", "omitted_files", "omitted_symbols"] {
+        assert_eq!(all[omitted], 0);
+    }
     let some = project
         .run(&["outline", "src", "--json", "--max-lines", "60"])
         .json();
@@ -218,6 +261,29 @@ fn what_does_not_fit_is_counted() {
     // Small files are opened although large ones are not.
     let folded = |i: usize| some["files"][i]["symbols"][0].get("folded").is_some();
     assert!(!folded(1) && folded(19));
+}
+
+#[test]
+fn omitted_files_and_definitions_are_told_apart() {
+    let project = large();
+    project.write("src/a.rs", &"fn a() {}\n".repeat(80));
+    let some = project.run(&["outline", "src", "--json", "--max-lines", "30"]);
+    let some = some.json();
+    let few = project.run(&["outline", "src", "--json", "--max-lines", "8"]);
+    let few = few.json();
+    for (json, files, symbols) in [(some, 0, 91), (few, 13, 87)] {
+        assert_eq!(json["omitted_files"], files);
+        assert_eq!(json["omitted_symbols"], symbols);
+        assert_eq!(json["omitted"], files + symbols);
+    }
+    let last = |lines| {
+        let run = project.run(&["outline", "src", "--max-lines", lines]);
+        run.out.lines().last().unwrap().to_owned()
+    };
+    let advice = "omitted (narrow to a subdir, add --depth 1, or raise --budget/--max-lines)";
+    assert_eq!(last("8"), format!("… 13 files and 87 definitions {advice}"));
+    assert_eq!(last("30"), format!("… 91 definitions {advice}"));
+    assert_eq!(last("20"), format!("… 1 file and 99 definitions {advice}"));
 }
 
 #[test]

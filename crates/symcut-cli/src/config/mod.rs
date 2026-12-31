@@ -152,11 +152,8 @@ impl Config {
             config.apply(Layer::from_preset(Origin::Cli, None, preset))?;
         }
         config.apply(Layer {
-            origin: Origin::Cli,
-            base: None,
             limits: flags.map(|flag| flag.map(NonZeroUsize::get)),
-            ignore: Vec::new(),
-            deny: Vec::new(),
+            ..Layer::empty(Origin::Cli, None)
         })?;
         Ok(config)
     }
@@ -164,7 +161,9 @@ impl Config {
     pub(crate) fn policy(&self) -> Policy {
         let max_file_bytes = u64::try_from(self.limits.max_file_bytes.value).unwrap_or(u64::MAX);
         let policy = self.policy.clone().max_file_bytes(max_file_bytes);
-        policy.max_files(self.limits.max_files.value)
+        policy
+            .max_files(self.limits.max_files.value)
+            .local_rules(file::REPO_FILE, file::local_rules)
     }
 
     fn apply_file(&mut self, origin: Origin, path: &Path) -> Result<(), String> {
@@ -175,18 +174,17 @@ impl Config {
         } else {
             None
         };
-        if let Some(preset) = file.preset {
-            self.apply(Layer::from_preset(origin, base, preset))
-                .map_err(in_file)?;
-        }
-        self.apply(Layer {
-            origin,
-            base,
-            limits: file.limits.map(|limit| limit.map(NonZeroUsize::get)),
-            ignore: file.paths.ignore,
-            deny: file.paths.deny,
-        })
-        .map_err(in_file)?;
+        // One layer: what the file says itself replaces what its preset says, and only the result
+        // has to be tighter than the layers before.
+        let mut layer = match file.preset {
+            Some(preset) => Layer::from_preset(origin, base, preset),
+            None => Layer::empty(origin, base),
+        };
+        let own = file.limits.map(|limit| limit.map(NonZeroUsize::get));
+        layer.limits = layer.limits.zip(own, |preset, own| own.or(preset));
+        layer.ignore.extend(file.paths.ignore);
+        layer.deny.extend(file.paths.deny);
+        self.apply(layer).map_err(in_file)?;
         self.files.push(path.display().to_string());
         Ok(())
     }
@@ -208,9 +206,7 @@ impl Config {
         let max_file_bytes = &mut self.limits.max_file_bytes.value;
         *max_file_bytes = ceiling.min(*max_file_bytes);
 
-        let policy = self
-            .policy
-            .clone()
+        let policy = std::mem::take(&mut self.policy)
             .ignore(base, &ignore)
             .and_then(|p| p.deny(base, &deny));
         self.policy = policy.map_err(|e| e.to_string())?;
@@ -226,6 +222,16 @@ impl Config {
 }
 
 impl<'a> Layer<'a> {
+    fn empty(origin: Origin, base: Option<&'a Path>) -> Self {
+        Self {
+            origin,
+            base,
+            limits: Limits::default(),
+            ignore: Vec::new(),
+            deny: Vec::new(),
+        }
+    }
+
     fn from_preset(origin: Origin, base: Option<&'a Path>, preset: Preset) -> Self {
         let contents = preset.contents();
         let owned = |patterns: &[&str]| patterns.iter().map(ToString::to_string).collect();

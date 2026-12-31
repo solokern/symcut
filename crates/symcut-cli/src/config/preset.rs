@@ -9,7 +9,7 @@ use serde::Deserialize;
 pub(crate) enum Preset {
     /// The built-in limits
     Default,
-    /// Small answers, and state files, databases and logs are denied
+    /// Small answers, and databases, dumps and logs are denied
     Strict,
     /// Skips generated Swift and package checkouts
     Ios,
@@ -59,16 +59,7 @@ impl Preset {
                     max_files: Some(20_000),
                 },
                 ignore: &[],
-                deny: &[
-                    "*.tfstate",
-                    "*.tfstate.*",
-                    "*.tfvars",
-                    "*.sqlite*",
-                    "*.db",
-                    "*.dump",
-                    "*.har",
-                    "*.log",
-                ],
+                deny: &["*.sqlite*", "*.db", "*.dump", "*.har", "*.log"],
             },
             Self::Ios => ignore(&[
                 "*.generated.swift",

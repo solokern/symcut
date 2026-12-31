@@ -10,7 +10,7 @@ use crate::{
     },
 };
 use std::num::NonZeroUsize;
-use symcut_core::{Error, FileRefs, Located, Policy, Slice, Workspace};
+use symcut_core::{Error, FileRefs, Policy, Slice, Workspace};
 
 /// How a run ended. Part of the public interface, like the JSON output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,6 +32,7 @@ impl From<&Error> for Exit {
             Error::SecretDenied { .. }
             | Error::PolicyDenied { .. }
             | Error::OutsideRoot { .. }
+            | Error::InvalidRules { .. }
             | Error::TooLarge { .. } => Self::Refused,
             _ => Self::Usage,
         }
@@ -95,10 +96,7 @@ fn open(
     let workspace = Workspace::open(common.root.as_deref(), Policy::default())?;
     let config =
         Config::load(workspace.root(), common.preset, flags).map_err(|message| Failure {
-            problem: Problem {
-                code: "INVALID_CONFIG",
-                message,
-            },
+            problem: Problem::new("INVALID_CONFIG", message),
             exit: Exit::Refused,
         })?;
     let policy = config.policy();
@@ -117,10 +115,7 @@ pub(crate) fn outline(args: &args::Outline) -> Attempt {
         .unwrap_or(Exit::Ok);
     if report.files.is_empty() && problems.is_empty() {
         let message = "no source files here".to_owned();
-        problems.push(Problem {
-            code: "NOT_FOUND",
-            message,
-        });
+        problems.push(Problem::new("NOT_FOUND", message));
         exit = Exit::NotFound;
     }
     let limits = config.limits;
@@ -134,11 +129,13 @@ pub(crate) fn outline(args: &args::Outline) -> Attempt {
     } else {
         Form::Text
     };
-    let (files, omitted) = fit::fit(report.files, space, form);
+    let fitted = fit::fit(report.files, space, form);
     let document = Document::Outline(OutlineDocument {
         schema_version: SchemaVersion,
-        files,
-        omitted,
+        files: fitted.files,
+        omitted: fitted.omitted_files + fitted.omitted_symbols,
+        omitted_files: fitted.omitted_files,
+        omitted_symbols: fitted.omitted_symbols,
         skipped: report.skipped.into(),
         errors: problems.clone(),
     });
@@ -151,33 +148,24 @@ pub(crate) fn outline(args: &args::Outline) -> Attempt {
 
 pub(crate) fn slice(args: &args::Slice) -> Attempt {
     let (workspace, _) = open(&args.common, Limits::default())?;
-    let report = workspace.slice(&args.file, &args.symbol, args.context)?;
+    let report = workspace.slice(&args.file, &args.symbol, args.lang, args.context)?;
     Ok(Reply::ok(Document::Slice(SliceDocument {
         schema_version: SchemaVersion,
         path: report.path,
         language: report.language.name(),
         partial: report.partial,
         matches: report.matches.into_iter().map(slice_match).collect(),
-        related: report.related.into_iter().map(location).collect(),
+        related: report.related.iter().map(Location::from).collect(),
     })))
 }
 
 fn slice_match(slice: Slice) -> SliceMatch {
     SliceMatch {
-        location: location(slice.symbol),
+        location: Location::from(&slice.symbol),
         signature: slice.signature,
         code_start: slice.shown.start,
         code_end: slice.shown.end,
         code: slice.code,
-    }
-}
-
-fn location(symbol: Located) -> Location {
-    Location {
-        kind: symbol.kind.as_str(),
-        name: symbol.name,
-        start: symbol.span.start,
-        end: symbol.span.end,
     }
 }
 

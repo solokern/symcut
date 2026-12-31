@@ -35,7 +35,10 @@ fn every_document_matches_the_schema() {
     let schema = serde_json::from_str(&read("schemas/v1.output.schema.json")).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
     let project = Project::new(&[
-        ("a.rs", "struct A;\nimpl A { fn b(&self) {} }\nfn broken( {"),
+        (
+            "a.rs",
+            "#[derive(Debug)]\nstruct A;\nimpl A { fn b(&self) {} }\nfn broken( {",
+        ),
         (".env", ""),
         ("b.py", "from a import A\n"),
     ]);
@@ -46,6 +49,7 @@ fn every_document_matches_the_schema() {
         &["outline", ".env", "a.rs"],
         &["slice", "a.rs", "A", "--context", "1"],
         &["slice", "a.rs", "gone"],
+        &["slice", "a.rs", "AA"],
         &["refs", "A", "--max", "1"],
         &["config", "--show", "--preset", "strict"],
     ] {

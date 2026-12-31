@@ -227,7 +227,19 @@
           }
         },
         "omitted": {
-          "description": "Definitions and files left out to stay within `max_lines` and `budget`.",
+          "description": "The sum of `omitted_files` and `omitted_symbols`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "omitted_files": {
+          "description": "Files left out to stay within `max_lines` and `budget`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "omitted_symbols": {
+          "description": "Top-level definitions left out of the files that are shown, for the same reason. Nested\nones are counted in `folded`.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
@@ -243,6 +255,8 @@
         "schema_version",
         "files",
         "omitted",
+        "omitted_files",
+        "omitted_symbols",
         "skipped",
         "errors"
       ]
@@ -290,6 +304,13 @@
     "OutlineSymbol": {
       "type": "object",
       "properties": {
+        "attrs": {
+          "description": "Attributes and decorators, as in `@app.get(\"/\")`. Compiler hints are left out, and long\nargument lists are cut after the first argument.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "children": {
           "type": "array",
           "items": {
@@ -358,6 +379,13 @@
         "message": {
           "description": "For people. May change between releases.",
           "type": "string"
+        },
+        "similar": {
+          "description": "For `SYMBOL_NOT_FOUND`: definitions with a similar name, most similar first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Location"
+          }
         }
       },
       "required": [
@@ -592,7 +620,7 @@
           "minimum": 0
         },
         "code_start": {
-          "description": "The first line in `code`. Differs from `start` when context was asked for.",
+          "description": "The first line in `code`. Before `start` when a comment documents the definition, or when\ncontext was asked for.",
           "type": "integer",
           "format": "uint",
           "minimum": 0

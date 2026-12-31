@@ -1,6 +1,10 @@
 //! What may be read: the built-in floor plus limits and patterns chosen by the caller.
 
 pub mod denylist;
+mod local;
+
+pub(crate) use local::Local;
+pub use local::LocalRules;
 
 use crate::{Error, Result};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -45,6 +49,7 @@ pub struct Policy {
     pub(crate) max_files: usize,
     ignored: Vec<Patterns>,
     denied: Vec<Patterns>,
+    local: Option<local::Source>,
 }
 
 impl Default for Policy {
@@ -54,6 +59,7 @@ impl Default for Policy {
             max_files: Self::DEFAULT_MAX_FILES,
             ignored: Vec::new(),
             denied: Vec::new(),
+            local: None,
         }
     }
 }
@@ -93,7 +99,7 @@ impl Policy {
         base: Option<&Path>,
         patterns: impl IntoIterator<Item = P>,
     ) -> Result<Self> {
-        self.ignored.push(Patterns::new(base, patterns)?);
+        self.ignored.extend(Patterns::new(base, patterns)?);
         Ok(self)
     }
 
@@ -108,8 +114,13 @@ impl Policy {
         base: Option<&Path>,
         patterns: impl IntoIterator<Item = P>,
     ) -> Result<Self> {
-        self.denied.push(Patterns::new(base, patterns)?);
+        self.denied.extend(Patterns::new(base, patterns)?);
         Ok(self)
+    }
+
+    /// True when no deny pattern was configured, which saves preparing paths to match.
+    pub(crate) fn denies_nothing(&self) -> bool {
+        self.denied.is_empty()
     }
 
     /// The deny pattern that covers a path or one of its parents.
@@ -142,10 +153,15 @@ struct Patterns {
 }
 
 impl Patterns {
+    /// `None` for no patterns. Even an empty matcher costs time for each path.
     fn new<P: AsRef<str>>(
         base: Option<&Path>,
         patterns: impl IntoIterator<Item = P>,
-    ) -> Result<Self> {
+    ) -> Result<Option<Self>> {
+        let mut patterns = patterns.into_iter().peekable();
+        if patterns.peek().is_none() {
+            return Ok(None);
+        }
         let mut builder = GitignoreBuilder::new("");
         let _ = builder.case_insensitive(true);
         for pattern in patterns {
@@ -158,10 +174,10 @@ impl Patterns {
                 .map_err(|e| invalid(pattern, &e.to_string()))?;
         }
         let matcher = builder.build().map_err(|e| invalid("", &e.to_string()))?;
-        Ok(Self {
+        Ok(Some(Self {
             base: base.map(Path::to_path_buf),
             matcher,
-        })
+        }))
     }
 
     /// The path below the base. The matcher panics on absolute paths, so those are left out.
@@ -236,6 +252,14 @@ mod tests {
         assert!(denied(Some("/repo/src"), "/a.rs", "src/a.rs"));
         assert!(!denied(Some("/repo/src"), "/a.rs", "a.rs"));
         assert!(!denied(Some("/elsewhere"), "a.rs", "a.rs"));
+    }
+
+    #[test]
+    fn no_patterns_cost_nothing() {
+        let none: [&str; 0] = [];
+        let policy = Policy::default().ignore(None, none).unwrap();
+        let policy = policy.deny(None, none).unwrap();
+        assert!(policy.ignored.is_empty() && policy.denies_nothing());
     }
 
     #[test]

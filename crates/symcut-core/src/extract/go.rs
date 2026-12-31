@@ -2,20 +2,23 @@ use super::{Context, Definition, bound_names};
 use crate::SymbolKind as Kind;
 use tree_sitter::Node;
 
-pub(super) fn define<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> {
-    let name = node.child_by_field_name("name")?;
-    let new = |kind| Definition::new(kind, cx.text(name), node).named_at(name);
-    Some(match node.kind() {
-        "function_declaration" => new(Kind::Function).function(),
-        "method_declaration" => new(Kind::Method).function().receiver(receiver(cx, node)),
-        "method_elem" => new(Kind::Method),
-        "type_spec" | "type_alias" => type_spec(cx, node, name)?,
+pub(super) fn define<'t>(
+    cx: &Context<'_, 't>,
+    node: Node<'t>,
+    kind: &str,
+) -> Option<Definition<'t>> {
+    let new = |kind| {
+        let name = node.child_by_field_name("name")?;
+        Some(Definition::new(kind, cx.text(name), node).named_at(name))
+    };
+    Some(match kind {
+        "function_declaration" => new(Kind::Function)?.function(),
+        "method_declaration" => new(Kind::Method)?.function().receiver(receiver(cx, node)),
+        "method_elem" => new(Kind::Method)?,
+        "type_spec" | "type_alias" => type_spec(cx, node)?,
         "const_spec" | "var_spec" if !cx.is_local() => {
-            let keyword = if node.kind() == "var_spec" {
-                "var"
-            } else {
-                "const"
-            };
+            let name = node.child_by_field_name("name")?;
+            let keyword = if kind == "var_spec" { "var" } else { "const" };
             let value = node.child_by_field_name("value");
             let exported = cx.text(name).starts_with(char::is_uppercase);
             grouped(cx, node, name, Kind::Constant, keyword)
@@ -23,14 +26,33 @@ pub(super) fn define<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definit
                 .aliases(other_names(cx, node))
                 .detail_if(!exported)
         }
-        "field_declaration" => new(Kind::Field)
-            .aliases(other_names(cx, node))
-            .detail_if(true),
+        "field_declaration" => field(cx, node)?,
         _ => return None,
     })
 }
 
-fn type_spec<'t>(cx: &Context<'_, 't>, node: Node<'t>, name: Node<'t>) -> Option<Definition<'t>> {
+/// Name and type of a struct field, without its tag. An embedded type is its own name.
+fn field<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> {
+    let shape = node.child_by_field_name("type")?;
+    let name = node.child_by_field_name("name");
+    let embedded = || {
+        let path = cx.text(shape).split('[').next()?;
+        path.rsplit(['.', '*']).next()
+    };
+    let text = match name {
+        Some(name) => cx.text(name),
+        None => embedded()?,
+    };
+    let field = Definition::new(Kind::Field, text, node)
+        .named_at(name.unwrap_or(shape))
+        .head_to(shape.end_byte())
+        .aliases(other_names(cx, node));
+    // The fields of a nameless struct are part of the signature around them.
+    Some(field.detail_if(cx.parent() != Some(Kind::Struct)))
+}
+
+fn type_spec<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> {
+    let name = node.child_by_field_name("name")?;
     let shape = node.child_by_field_name("type")?;
     let kind = match shape.kind() {
         "struct_type" => Kind::Struct,

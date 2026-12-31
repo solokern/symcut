@@ -1,7 +1,14 @@
 //! Keywords per language, and finding names between them.
 
 use super::Scanner;
-use crate::{Language, SymbolKind as Kind};
+use crate::{Language, SymbolKind as Kind, text::head_of};
+use std::ops::Range;
+
+/// How far the closing bracket of a parameter list or annotation may be. A `<` may as well be
+/// a comparison, which has none, and looking for one to the end of the file for each `<` would
+/// take forever.
+const BRACKET_BYTES: usize = 4 << 10;
+const BRACKET_LINES: usize = 64;
 
 /// Words that start a type or function, with what they define.
 pub(super) fn keywords(language: Language) -> &'static [(&'static str, Kind)] {
@@ -71,29 +78,27 @@ pub(super) const STATEMENTS: &[&str] = &[
 impl Scanner<'_> {
     /// Skips `@Override`, `#[test]`, `[[nodiscard]]` and `template <…>`.
     pub(super) fn after_annotations(&self, start: usize, limit: usize) -> usize {
-        let mut rest = self
-            .masked
-            .get(start..limit)
-            .unwrap_or_default()
-            .trim_start();
-        loop {
-            let after = if let Some(name) = rest.strip_prefix('@') {
-                let name = name.trim_start_matches(|c| is_word(c) || matches!(c, '.' | ':'));
-                Some(after_brackets(name, '(', ')').unwrap_or(name))
-            } else if rest.starts_with("#[") {
-                after_brackets(rest.trim_start_matches('#'), '[', ']')
-            } else if rest.starts_with("[[") {
-                after_brackets(rest, '[', ']')
-            } else if let Some(parameters) = rest.strip_prefix("template") {
-                after_brackets(parameters.trim_start(), '<', '>')
-            } else {
-                None
-            };
-            match after {
-                Some(after) => rest = after.trim_start(),
-                None => return limit - rest.len(),
-            }
+        let text = self.masked.get(start..limit).unwrap_or_default();
+        let mut rest = text.trim_start();
+        while let Some(after) = after_annotation(rest) {
+            rest = after.trim_start();
         }
+        limit - rest.len()
+    }
+
+    /// The source of each `@Name(…)` and `#[name(…)]` in a range that holds nothing else.
+    pub(super) fn annotations(&self, range: Range<usize>) -> Vec<&str> {
+        let mut found = Vec::new();
+        let mut rest = self.masked.get(range.clone()).unwrap_or_default();
+        rest = rest.trim_start();
+        while let Some(after) = after_annotation(rest) {
+            if rest.starts_with(['@', '#']) {
+                let from = range.end - rest.len();
+                found.extend(self.source.get(from..range.end - after.len()));
+            }
+            rest = after.trim_start();
+        }
+        found
     }
 
     /// Skips `pub(crate) static inline`.
@@ -115,10 +120,12 @@ impl Scanner<'_> {
 
     /// The parenthesis that opens the parameters of a C-style function.
     pub(super) fn parameters_at(&self, start: usize, limit: usize) -> Option<usize> {
-        let text = self.masked.get(start..limit)?;
-        let mut rest = text;
+        let mut rest = self.masked.get(start..limit)?;
         loop {
-            let stop = rest.find(['(', '<', '=', ':', ';', ',', '{', '}'])?;
+            let stop = rest.find(['(', '<', '=', ':', ';', ',', '{', '}']);
+            // The next declaration may start on the next line and read all of this again.
+            self.step(stop.unwrap_or(rest.len()));
+            let stop = stop?;
             let (before, from) = rest.split_at_checked(stop)?;
             if before.trim_end().ends_with("operator") {
                 // The symbols after `operator` are its name, also when they are `()`.
@@ -158,11 +165,36 @@ pub(super) fn last_word(text: &str) -> &str {
         .unwrap_or_default()
 }
 
+/// What follows one annotation, attribute or template head at the start of `text`.
+fn after_annotation(text: &str) -> Option<&str> {
+    if let Some(name) = text.strip_prefix('@') {
+        let name = name.trim_start_matches(|c| is_word(c) || matches!(c, '.' | ':'));
+        // Java writes lists in braces: `@Path({"/a", "/b"})`.
+        Some(after_closing(name, '(', ')', &[';']).unwrap_or(name))
+    } else if text.starts_with("#[") {
+        after_brackets(text.trim_start_matches('#'), '[', ']')
+    } else if text.starts_with("[[") {
+        after_brackets(text, '[', ']')
+    } else {
+        let parameters = text.strip_prefix("template")?;
+        after_brackets(parameters.trim_start(), '<', '>')
+    }
+}
+
 /// What follows a bracketed text at the start of `text`. A declaration never has `;` or
 /// braces in its brackets, so those end the search.
 fn after_brackets(text: &str, open: char, close: char) -> Option<&str> {
+    after_closing(text, open, close, &[';', '{', '}'])
+}
+
+fn after_closing<'t>(text: &'t str, open: char, close: char, stops: &[char]) -> Option<&'t str> {
+    let near = head_of(text, BRACKET_BYTES);
+    if !near.starts_with(open) || !near.contains(close) {
+        return None;
+    }
     let mut depth = 0usize;
-    for (at, c) in text.char_indices() {
+    let mut lines = 0;
+    for (at, c) in near.char_indices() {
         if c == open {
             depth += 1;
         } else if c == close {
@@ -170,8 +202,13 @@ fn after_brackets(text: &str, open: char, close: char) -> Option<&str> {
             if depth == 0 {
                 return text.get(at + close.len_utf8()..);
             }
-        } else if depth == 0 || matches!(c, ';' | '{' | '}') {
+        } else if stops.contains(&c) {
             return None;
+        } else if c == '\n' {
+            lines += 1;
+            if lines > BRACKET_LINES {
+                return None;
+            }
         }
     }
     None

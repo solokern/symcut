@@ -2,8 +2,8 @@ javascript, 82 lines, partial: false
 4 ~constant EventEmitter @4 | const EventEmitter = require(…)
 6 constant MAX_LISTENERS @6 | const MAX_LISTENERS
 8-41 class EventBus @8 | class EventBus extends EventEmitter
-  9 ~field #history @9 | #history
-  10 ~field shared @10 | static shared
+  9 =field #history @9 | #history
+  10 =field shared @10 | static shared = new EventBus(…)
   12-16 method constructor @12 | constructor({ historySize = 100 } = {})
   18-20 method size @18 | get size()
   22-30 method publish @22 | publish(topic, payload)

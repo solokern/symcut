@@ -11,7 +11,8 @@ instead of bodies, usually for a small fraction of the tokens.
 - Line numbers are 1-based and match the file, so `40-58` can go straight to an editor.
 - `(+3)` means three nested definitions are folded. Raise `--depth`, or slice the symbol.
 - Large directory: add `--budget 2000` to cap the output at about 2000 tokens.
-- Only one language: add `--lang ts`. For scripts: add `--json`.
+- Only one language: add `--lang ts`. A file without an extension needs it too: `--lang shell`.
+- To process the output in a program: add `--json`.
 - Read the whole file only when you need most of it, or for formats symcut does not know.
 - Exit codes: 0 ok, 1 not found, 2 bad usage, 3 refused by policy. After a 3, do not open the
   file another way: it is a secret, or it is outside the allowed root.

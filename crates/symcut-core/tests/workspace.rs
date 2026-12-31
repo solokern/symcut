@@ -110,13 +110,17 @@ fn a_language_filters_walks_and_explains_unknown_files() {
 fn slices_are_exact_and_qualified() {
     let workspace = fixtures();
     let source = include_str!("fixtures/cache.rs");
-    let report = workspace.slice("cache.rs", "LruCache::insert", 0).unwrap();
+    let report = workspace
+        .slice("cache.rs", "LruCache::insert", None, 0)
+        .unwrap();
     let [found] = report.matches.as_slice() else {
         panic!("{report:?}")
     };
     assert!(source.contains(&found.code));
     assert!(found.code.starts_with("    pub fn insert(") && found.code.ends_with("\n    }"));
-    let wider = workspace.slice("cache.rs", "LruCache.insert", 2).unwrap();
+    let wider = workspace
+        .slice("cache.rs", "LruCache.insert", None, 2)
+        .unwrap();
     assert_eq!(wider.matches[0].shown.start, found.shown.start - 2);
     assert_eq!(wider.matches[0].shown.end, found.shown.end + 2);
 }
@@ -124,7 +128,7 @@ fn slices_are_exact_and_qualified() {
 #[test]
 fn slices_put_the_definition_before_its_extensions() {
     let workspace = fixtures();
-    let report = workspace.slice("cache.rs", "LruCache", 0).unwrap();
+    let report = workspace.slice("cache.rs", "LruCache", None, 0).unwrap();
     assert_eq!(report.matches.len(), 1);
     assert!(
         report.matches[0]
@@ -132,7 +136,7 @@ fn slices_put_the_definition_before_its_extensions() {
             .starts_with("pub struct LruCache")
     );
     assert_eq!(report.related.len(), 2, "two impl blocks");
-    let overloads = workspace.slice("api-client.ts", "parse", 0).unwrap();
+    let overloads = workspace.slice("api-client.ts", "parse", None, 0).unwrap();
     assert_eq!(overloads.matches.len(), 3);
 }
 
@@ -150,21 +154,32 @@ fn slices_find_details_receivers_and_aliases() {
         ("RateLimiter.java", "Bucket.take", 45),
         ("TaskRepository.kt", "TaskRepository.complete", 58),
     ] {
-        let report = workspace.slice(file, symbol, 0).unwrap();
+        let report = workspace.slice(file, symbol, None, 0).unwrap();
         assert_eq!(report.matches[0].symbol.span.start, start, "{symbol}");
     }
 }
 
 #[test]
 fn a_missing_symbol_suggests_similar_ones() {
-    let missing = fixtures()
-        .slice("cache.rs", "LruCache.elaps", 0)
-        .unwrap_err();
-    let Error::SymbolNotFound { similar, .. } = &missing else {
-        panic!("{missing}")
+    let suggestions = |symbol: &str| {
+        let missing = fixtures().slice("InventoryStore.swift", symbol, None, 0);
+        let Err(Error::SymbolNotFound { similar, .. }) = missing else {
+            panic!("{symbol}: {missing:?}")
+        };
+        let shown = similar.iter().map(|s| format!("{} ({})", s.name, s.span));
+        shown.collect::<Vec<_>>()
     };
-    assert_eq!(similar, &["Clock.elapsed"]);
-    let empty = fixtures().slice("cache.rs", "::", 0).unwrap_err();
+    let reserve = "InventoryStore.reserve (82-103)";
+    assert_eq!(suggestions("resreve")[0], reserve);
+    assert_eq!(suggestions("Reserve")[0], reserve);
+    assert_eq!(
+        suggestions("InventoryStore.relese")[0],
+        "InventoryStore.release (105-110)"
+    );
+    assert_eq!(suggestions("somethingElse"), [""; 0]);
+    let missing = fixtures().slice("InventoryStore.swift", "resreve", None, 0);
+    assert!(missing.unwrap_err().to_string().contains(reserve));
+    let empty = fixtures().slice("cache.rs", "::", None, 0).unwrap_err();
     assert_eq!(empty.code(), "INVALID_SYMBOL");
 }
 

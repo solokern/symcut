@@ -1,0 +1,73 @@
+CartView.swift (41 lines, swift)
+ 4-21 @MainActor @Observable final class CartModel
+  7 var items: [Item]
+  8 private let token
+  9 @ObservationIgnored private var task: Task<Void, Never>?
+  10 var total: Decimal
+  15-20 func add(_ item: Item) async throws -> Int
+ 23-39 struct CartView: View
+  24 @State private var model = CartModel(…)
+  25 @StateObject private var legacy = Legacy(…)
+  26 @Environment(\.dismiss) private var dismiss
+  27 @Binding var isShown: Bool
+  28 @Published var count
+  29 @AppStorage("currency") private var currency
+  31-33 var body: some View
+  35-38 @ViewBuilder private func row(_ item: Item) -> some View
+api.py (45 lines, python)
+ 4 API_KEY
+ 7-30 @dataclass(frozen=True) class Item
+  11 name: str
+  12 price: float
+  13 token: str
+  14 _cache: dict[str, int]
+  16-18 @property def label(self) -> str
+  20-22 @cached_property def slug(self) -> str
+  24-26 @staticmethod def parse(raw: str) -> "Item"
+  28-30 @classmethod def empty(cls) -> "Item"
+ 33-36 @router.get("/items/{item_id}", response_model=Item, …) @limiter.limit("5/minute") async def read_item(item_id: int, user: User = Depends(current_user)) -> Item
+ 39-41 @app.route("/health") def health()
+ 44-45 @overload def pick(x: int) -> int
+store.go (32 lines, go)
+ 5-11 type Store struct
+  6 sync.Mutex
+  7 *Base
+  8 items map[string]Item
+  9 a, b int
+  10 Limit int
+ 14-16 type Reader interface
+  15 Read(key string) (Item, error)
+ 23-25 func Open(limit int) *Store
+ 29-32 func (s *Store) Get(key string) (Item, bool)
+store.rs (43 lines, rust)
+ 6-13 #[derive(Clone, Debug, Serialize)] #[serde(rename_all = "camelCase")] pub struct Store<T>
+  10-11 #[serde(skip)] pub items: Vec<T>
+  12 limit: usize
+ 16-22 #[derive(Debug)] pub enum Event
+  18 Opened
+  19 Moved { from: u32, to: u32 }
+  20 Failed(String)
+  21 Code
+ 24 const KEY: &str
+ 26-34 impl<T> Store<T>
+  28-33 #[cfg(feature = "std")] pub fn open(limit: usize) -> Self
+ 36-43 #[cfg(test)] mod tests (+1)
+users.controller.ts (43 lines, typescript)
+ 3-7 export interface User
+  4 readonly id: string
+  5 email?: string
+  6 roles: Role[]
+ 9 export type Page
+  9 items: User[]
+  9 next: string | null
+ 14-36 @Controller('users') @UseGuards(AuthGuard) export class UsersController
+  17 private readonly secret
+  18 @Input() label: string
+  20 constructor(private readonly users: UsersService)
+  25-29 @Get(':id') @UseGuards(AuthGuard) async findOne(id: string): Promise<User>
+  31-35 @Post() @HttpCode(204) create(dto: CreateUserDto)
+ 38-41 @Injectable() export class UsersService
+  40 @Patch(':id') update(id: string)
+ 43 enum Role
+  43 Admin
+  43 Guest

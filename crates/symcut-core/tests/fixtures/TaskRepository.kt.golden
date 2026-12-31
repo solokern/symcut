@@ -1,7 +1,7 @@
 kotlin, 91 lines, partial: false
-7 property PAGE_SIZE @7 | const val PAGE_SIZE
+7 =property PAGE_SIZE @7 | const val PAGE_SIZE
 8 type TaskFilter @8 | typealias TaskFilter
-11-16 class Task @11 | data class Task(val id: Long, val title: String, val due: Instant? = null, val done: Boolean = false)
+11-16 class Task @11 doc 10 | data class Task(val id: Long, val title: String, val due: Instant? = null, val done: Boolean = false)
 18-23 enum Priority @18 | enum class Priority(val weight: Int)
   22 method isUrgent @22 | fun isUrgent(): Boolean
 25-29 interface TaskResult @25 | sealed interface TaskResult
@@ -13,16 +13,16 @@ kotlin, 91 lines, partial: false
   33 method find @33 | suspend fun find(id: Long): Task?
   34 method upsert @34 | suspend fun upsert(task: Task): Long
 37-76 class TaskRepository @37 | class TaskRepository(private val dao: TaskDao, private val clock: () -> Instant = Instant::now)
-  41 ~property cache @41 | private val cache
-  43-46 ~property overdue @43 | val overdue: Flow<List<Task>> get()
+  41 =property cache @41 | private val cache
+  43-46 =property overdue @43 | val overdue: Flow<List<Task>> get()
   52 method constructor @52 | constructor(dao: TaskDao, fixed: Instant) : this(dao, { fixed })
   54 method page @54 | fun page(filter: TaskFilter = { true }): Flow<List<Task>>
-  58-68 method complete @59 | suspend fun complete(id: Long): TaskResult
+  58-68 method complete @59 | @Throws(IllegalStateException::class) suspend fun complete(id: Long): TaskResult
   70 method only @70 | inline fun <reified T : TaskResult> List<TaskResult>.only(): List<T>
   73-75 class companion @73 | companion object
     74 method inMemory @74 | fun inMemory(): TaskRepository
 78-87 class InMemoryTaskDao @78 | object InMemoryTaskDao : TaskDao
-  79 ~property tasks @79 | private val tasks
+  79 =property tasks @79 | private val tasks
   81 method observeAll @81 | override fun observeAll(): Flow<List<Task>>
   82 method find @82 | override suspend fun find(id: Long): Task?
   83-86 method upsert @83 | override suspend fun upsert(task: Task): Long

@@ -21,15 +21,17 @@ stranger.
 | A request for `.env`, a key or a credential file | Refused by name, before the disk is consulted. The answer is the same whether or not the file exists |
 | Another spelling: `.ENV`, `x/../.ssh`, look-alike or invisible characters | Paths are normalized and names are folded before they are compared |
 | A symlink with an innocent name | The path is checked again after its links are resolved. Walks never follow links |
-| A path outside the project | Refused with `--root`. Use it whenever an agent supplies the paths |
+| A path outside the project | Refused with `--root`, with the same answer whether or not the file exists. Use it whenever an agent supplies the paths |
 | A file swapped for a link, a pipe or a device | Opened with `O_NOFOLLOW` and `O_NONBLOCK`, then checked and read through the same descriptor |
 | A huge or growing file | Refused over 2 MiB, or over the configured limit, which cannot exceed 16 MiB |
-| Source code made to hang or crash the parser | Parsing stops after 5 seconds, trees are walked without recursion, and nesting is capped |
+| Source code made to hang or crash the parser | Work per byte is capped, parsing and scanning stop after 5 seconds, lines of 64 KiB or more are not parsed, trees are walked without recursion, and nesting is capped |
 | A hostile `.symcut.toml` | It can only lower limits and add patterns. Unknown keys and links are refused |
+| A `.symcut.toml` further down that denies files | Its patterns hold for its directory however symcut is started: from the top, with `--root`, or inside. One that cannot be read stops the command, so a broken deny list is not passed over |
 | Escape sequences in source code or file names | Control characters are removed from text output |
 
 symcut has no network code, starts no other program and writes no files. Its own crates forbid
-`unsafe`. The tree-sitter runtime and the grammars are C code and are part of what you trust.
+`unsafe`. The tree-sitter runtime, the grammars and, in the Linux binaries, the mimalloc allocator are C
+code and are part of what you trust.
 
 ## The security floor
 
@@ -38,10 +40,12 @@ list equal to the code. Letter case does not matter.
 
 **Always refused**, for a file or directory anywhere in the path:
 
-- Directories: `.ssh`, `.aws`, `.gnupg`, `.git`, `.codex`, `.kube`, `.docker`, `keychains`,
+- Directories: `.ssh`, `.aws`, `.gnupg`, `.git`, `.codex`, `.claude`, `.kube`, `.docker`, `keychains`,
   `.secret*`, `.credential*`
-- Settings that hold passwords: `.env*`, `*.env`, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`,
-  `auth.json`, `credentials.json`, `secrets.json`, `service-account*.json`
+- Settings that hold passwords or tokens: `.env*`, `*.env`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`,
+  `.pgpass`, `.my.cnf`, `.htpasswd`, `.vault-token`, `.s3cfg`, `.boto`, `.dockercfg`, `.claude.json*`,
+  `gh/hosts.yml`, `auth.json`, `credentials.json`, `secrets.json`, `service-account*.json`
+- Terraform state and variables: `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`
 - Keys: `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.pem`, `*.p8`, `*.key`, `*.p12`, `*.pfx`,
   `*.jks`, `*.keystore`, `*.keychain`, `*.keychain-db`, `*.kdbx`, `*.mobileprovision`
 - Encrypted or marked files: `*.gpg`, `*.age`, `*.secret`, `*.secrets`
@@ -56,10 +60,14 @@ because they often hold the values themselves.
 
 A refusal prints `SECRET_DENIED` and exits with 3.
 
+The names count above the root as well, except for the last two. So symcut refuses to work in a
+checkout below `.claude/` or `.codex/`, where some agents keep their worktrees.
+
 ## What it does not do
 
 - **Look inside files.** A token pasted into `config.ts` is source code to symcut and can appear in
-  `slice` and `refs` output, as it would with `cat`. Use a secret scanner for that.
+  `slice` and `refs` output, as it would with `cat`. Outlines leave out the values of fields and
+  constants, but show default arguments and the start of attributes. Use a secret scanner for that.
 - **Restrict the agent.** An agent that may run `cat` can still run `cat`. symcut is a safer default,
   not a sandbox.
 - **Confine paths without `--root`.** The floor still holds, but any other file can be named.

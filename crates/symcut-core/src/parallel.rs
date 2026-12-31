@@ -16,6 +16,9 @@ pub(crate) fn map<T: Sync, S, R: Send>(
     state: impl Fn() -> S + Sync,
     work: impl Fn(&mut S, &T) -> R + Sync,
 ) -> Vec<R> {
+    if items.is_empty() {
+        return Vec::new();
+    }
     let next = AtomicUsize::new(0);
     let run = || {
         let mut state = state();
@@ -28,8 +31,13 @@ pub(crate) fn map<T: Sync, S, R: Send>(
             done.push((at, work(&mut state, item)));
         }
     };
-    let cores = thread::available_parallelism().map_or(4, NonZeroUsize::get);
-    let threads = cores.min(MAX_THREADS).min(items.len());
+    let threads = match items.len() {
+        1 => 1,
+        many => thread::available_parallelism()
+            .map_or(4, NonZeroUsize::get)
+            .min(MAX_THREADS)
+            .min(many),
+    };
     let mut results = thread::scope(|scope| {
         // This thread works as well, so a system that refuses more threads is only slower.
         let helpers: Vec<_> = (1..threads)
@@ -61,6 +69,7 @@ mod tests {
 
     #[test]
     fn nothing_in_nothing_out() {
-        assert_eq!(map(&[] as &[u8], || (), |(), n| *n), [0u8; 0]);
+        let state = || panic!("no state is needed for nothing");
+        assert_eq!(map(&[] as &[u8], state, |(), n| *n), [0u8; 0]);
     }
 }

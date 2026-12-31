@@ -31,36 +31,57 @@ Code that reads files takes a `Target`, so forgetting the check does not compile
 written here rather than taken from a crate because each entry needs the same judgment, and because
 what was left out has to be counted.
 
+A directory may bring its own rules (`policy/local.rs`). The walker sees such a file in the listing it
+has read anyway, so directories without one cost nothing. `resolve` looks for one in each directory
+between the root and the path.
+
 ### Reading: `reader.rs`
 
 One function opens files. `clippy.toml` forbids the standard ones everywhere else.
 
 ### Symbols: `extract/`
 
-`extract` turns text into a tree of `Symbol`s: kind, name, signature, line range, children.
+`extract` turns text into a tree of `Symbol`s: kind, name, attributes, signature, line range, children,
+and where the comment that documents it starts.
 
 - **tree-sitter** for Swift, TypeScript, JavaScript, Rust, Python and Go. Each language is a function
-  from a syntax node to a `Definition`. The traversal, the signature cleanup and the limits are shared.
+  from a syntax node to a `Definition`. The traversal (`visit.rs`), the comments and attributes before a
+  definition (`leading.rs`), the signature cleanup and the limits are shared.
 - **`lines/`** for C, C++, Java, Kotlin, Blood and shell. `mask.rs` blanks out comments and strings,
   braces are paired once, and `head.rs` recognizes the words that begin a definition. This is less
-  exact than a grammar, and much smaller than six more of them.
+  exact than a grammar, and much smaller than six more of them. Text that opens a declaration on every
+  line and never ends one would be read once per line, so the scanner counts its steps. It gives up at
+  16 per byte, where real code takes less than ten.
+
+`attrs.rs` decides which attributes are worth their tokens. `@app.get("/")`, `@State` and
+`#[derive(Serialize)]` say what code does and are kept, shortened after the first argument. `#[inline]`
+and `@discardableResult` speak to the compiler and are dropped.
 
 A syntax error does not stop an outline. tree-sitter recovers, and the result is marked
-`partial parse`.
+`partial parse`. So is a file with a line of 64 KiB or more, as bundlers write them. Such lines are
+stepped over, because parsing a megabyte of them takes hundreds of milliseconds and says nothing.
 
-Small definitions such as fields are recorded as details: hidden in outlines, found by `slice`.
+Fields, enum cases and other stored state are outlined with their types and without their values.
+Local constants and the like are recorded as details: hidden in outlines, found by `slice`.
 
 ### References: `refs.rs`
 
 Files are searched for the bytes of the name first, and only those that contain it are parsed. The
-parse tells definitions, strings and comments apart and finds the enclosing symbol. Names are not
-resolved: there is no import graph and no type information.
+parse tells definitions, strings and comments apart and finds the enclosing symbol. Mentions are
+grouped by line in one pass, and a line is judged once. Names are not resolved: there is no import
+graph and no type information.
+
+### Suggestions: `similar.rs`
+
+When `slice` finds nothing, it names what comes closest, with line ranges: first the same name in
+another letter case, then names within two typing errors, then names that contain the request.
 
 ### Fitting: `fit.rs`
 
 With a budget, every file gets its header first. Then files are opened one level at a time, as long as
 there is room. So a tight budget gives a shallow view of everything rather than all of the first file.
-Whatever is left out is counted.
+Fields come last, so that they never cost a method its place. Whatever is left out is counted, files and
+definitions apart.
 
 ### Output: `output.rs`, `render.rs`
 
@@ -74,8 +95,9 @@ schema version 1, fields are only added.
 2. Every path is checked before and after links are resolved.
 3. Every read goes through `read_regular_file`.
 4. A repository's config can only tighten.
-5. Work on hostile input is bounded: file size, file count, parse time, and 64 levels of nested definitions.
-   No recursion over syntax trees.
+5. Work on hostile input is bounded: file size, file count, steps per byte, parse time, and 64 levels of
+   nested definitions. No recursion over syntax trees. `crates/symcut-core/tests/adversarial.rs` holds
+   input that was once slow.
 6. Whatever an output limit leaves out is counted.
 7. The same input gives the same output, whatever the number of threads.
 
@@ -83,11 +105,14 @@ schema version 1, fields are only added.
 
 ## Performance
 
-- Files are spread over up to 8 threads. Each thread makes a parser once per language and reuses it.
+- Files are spread over up to 8 threads. Each thread makes one `Parser` and uses it for every file it
+  gets. Going from one language to another only swaps the grammar, a pointer to a static table.
+- The static Linux binary brings its own allocator, mimalloc, for Rust and C code alike. The one in musl
+  has a single lock, and more threads made symcut slower instead of faster.
 - There is no cache or index, so there is nothing to go stale. The [benchmarks](README.md#benchmarks)
   include process start.
-- For scale: over a Cargo registry with 20,792 source files, one run of `refs` took 1.0 s and one of
-  `outline` 7.9 s, on a 10-core Apple silicon Mac that was busy with other work.
+- For scale: over a Cargo registry with 31,629 source files, one run of `refs` took 1.4 s and one of
+  `outline` 9.7 s, on a 10-core Apple silicon Mac that was busy with other work.
 - The binary is about 25 MB, nearly all of it grammar tables, and the Swift grammar is the largest.
   They are mapped from disk as needed.
 

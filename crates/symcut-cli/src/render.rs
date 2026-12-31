@@ -26,17 +26,28 @@ fn outline(f: &mut Formatter<'_>, document: &OutlineDocument) -> fmt::Result {
     for file in &document.files {
         outline_file(f, file)?;
     }
-    if document.omitted > 0 {
-        let more = document.omitted;
+    let omitted = [
+        counted(document.omitted_files, "file"),
+        counted(document.omitted_symbols, "definition"),
+    ];
+    let omitted: Vec<String> = omitted.into_iter().flatten().collect();
+    if !omitted.is_empty() {
         writeln!(
             f,
-            "… {more} left out (narrow the path, or raise --max-lines or --budget)"
+            "… {} omitted (narrow to a subdir, add --depth 1, or raise --budget/--max-lines)",
+            omitted.join(" and ")
         )?;
     }
     match skipped(document.skipped) {
         Some(skipped) => writeln!(f, "skipped {skipped}"),
         None => Ok(()),
     }
+}
+
+/// `1 file`, `2 files`, or nothing for none.
+fn counted(count: usize, what: &str) -> Option<String> {
+    let plural = if count == 1 { "" } else { "s" };
+    (count > 0).then(|| format!("{count} {what}{plural}"))
 }
 
 fn outline_file(f: &mut Formatter<'_>, file: &OutlineFile) -> fmt::Result {
@@ -58,7 +69,11 @@ fn outline_symbol(f: &mut Formatter<'_>, symbol: &OutlineSymbol, level: usize) -
         start: symbol.start,
         end: symbol.end,
     };
-    write!(f, "{:level$}{span} {}", "", symbol.signature)?;
+    write!(f, "{:level$}{span} ", "")?;
+    for attribute in &symbol.attrs {
+        write!(f, "{attribute} ")?;
+    }
+    f.write_str(&symbol.signature)?;
     if symbol.folded > 0 {
         write!(f, " (+{})", symbol.folded)?;
     }

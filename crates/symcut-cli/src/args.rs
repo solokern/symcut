@@ -87,6 +87,10 @@ pub(crate) struct Slice {
     /// The name, which may be qualified: `Store.open` or `Store::open`
     pub(crate) symbol: String,
 
+    /// The language of a file whose extension says nothing
+    #[arg(long, value_name = "LANG", value_parser = parse_language)]
+    pub(crate) lang: Option<Language>,
+
     /// Add this many lines before and after
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub(crate) context: usize,

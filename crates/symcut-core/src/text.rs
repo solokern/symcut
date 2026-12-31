@@ -34,14 +34,36 @@ pub(crate) fn clip(text: &str, max: usize) -> Cow<'_, str> {
     }
 }
 
-/// A declaration on one line, without the token that opened its body.
-pub(crate) fn signature(raw: &str) -> String {
+/// At most `bytes` bytes from the start of `text`.
+pub(crate) fn head_of(text: &str, bytes: usize) -> &str {
+    if text.len() <= bytes {
+        return text;
+    }
+    text.get(..floor_boundary(text, bytes)).unwrap_or_default()
+}
+
+/// Code on one line, without the gaps and commas that its line breaks leave behind.
+pub(crate) fn one_line(raw: &str) -> String {
     let mut line = squeeze(raw);
-    for (from, to) in [("( ", "("), (", )", ")"), (" )", ")"), (", >", ">")] {
+    let gaps = [
+        ("( ", "("),
+        (", )", ")"),
+        (" )", ")"),
+        (", >", ">"),
+        (", }", " }"),
+        (", ]", "]"),
+    ];
+    for (from, to) in gaps {
         if line.contains(from) {
             line = line.replace(from, to);
         }
     }
+    line
+}
+
+/// A declaration on one line, without the token that opened its body.
+pub(crate) fn signature(raw: &str) -> String {
+    let line = one_line(raw);
     let mut head = line.trim_end();
     for tail in ["{", "=>", "=", ":", ";", ","] {
         head = head.strip_suffix(tail).unwrap_or(head).trim_end();

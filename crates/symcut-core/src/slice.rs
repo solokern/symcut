@@ -1,10 +1,10 @@
 //! `slice`: the source of one definition.
 
-use crate::{Error, Language, LineSpan, Result, Symbol, SymbolKind, Workspace, extract};
+use crate::{
+    Error, Language, LineSpan, Result, Symbol, SymbolKind, Workspace, extract, similar::similar,
+};
 use std::path::Path;
 use tree_sitter::Parser;
-
-const MAX_SUGGESTIONS: usize = 8;
 
 /// The definitions of a symbol in one file.
 #[derive(Clone, Debug)]
@@ -42,16 +42,19 @@ pub struct Slice {
     pub symbol: Located,
     /// The declaration on one line.
     pub signature: String,
-    /// The lines in `code`: the definition and the context that was asked for.
+    /// The lines in `code`: the definition, the comment that documents it, and the context that
+    /// was asked for.
     pub shown: LineSpan,
     /// The source, exactly as in the file.
     pub code: String,
 }
 
 impl Workspace {
-    /// Cuts the definition of `symbol` out of a file, with `context` extra lines on each side.
+    /// Cuts the definition of `symbol` out of a file, with the documentation right above it and
+    /// `context` extra lines on each side.
     ///
-    /// The name may be qualified, as in `Store.open` or `Store::open`.
+    /// The name may be qualified, as in `Store.open` or `Store::open`. `language` tells how to
+    /// read a file whose extension says nothing.
     ///
     /// # Errors
     ///
@@ -61,6 +64,7 @@ impl Workspace {
         &self,
         path: impl AsRef<Path>,
         symbol: &str,
+        language: Option<Language>,
         context: usize,
     ) -> Result<SliceReport> {
         let parts: Vec<&str> = symbol
@@ -76,7 +80,7 @@ impl Workspace {
         if target.is_dir {
             return Err(Error::NotAFile { path: target.shown });
         }
-        let Some(language) = target.language() else {
+        let Some(language) = target.language().or(language) else {
             return Err(Error::UnknownLanguage { path: target.shown });
         };
         let source = self.read(&target)?;
@@ -92,7 +96,7 @@ impl Workspace {
             return Err(Error::SymbolNotFound {
                 symbol: symbol.to_owned(),
                 path: target.shown,
-                similar: similar(&all, name),
+                similar: similar(&all, name, qualifiers),
                 partial: outline.partial,
             });
         }
@@ -108,14 +112,14 @@ impl Workspace {
     }
 }
 
-struct Candidate<'a> {
-    symbol: &'a Symbol,
+pub(crate) struct Candidate<'a> {
+    pub(crate) symbol: &'a Symbol,
     /// Enclosing names, outermost first, then its own.
     path: Vec<&'a str>,
 }
 
 impl Candidate<'_> {
-    fn enclosing(&self) -> Vec<&str> {
+    pub(crate) fn enclosing(&self) -> Vec<&str> {
         let above = self.path.split_last().map_or(&[][..], |(_, above)| above);
         above
             .iter()
@@ -124,7 +128,7 @@ impl Candidate<'_> {
             .collect()
     }
 
-    fn locate(&self) -> Located {
+    pub(crate) fn locate(&self) -> Located {
         Located {
             kind: self.symbol.kind,
             name: self.path.join("."),
@@ -134,8 +138,9 @@ impl Candidate<'_> {
 
     fn cut(&self, lines: &[&str], context: usize) -> Slice {
         let span = self.symbol.span;
+        let start = self.symbol.doc_line.unwrap_or(span.start);
         let shown = LineSpan {
-            start: span.start.saturating_sub(context).max(1),
+            start: start.saturating_sub(context).max(1),
             end: span.end.saturating_add(context).min(lines.len()),
         };
         let code = lines
@@ -187,22 +192,4 @@ fn rank<'a, 'b>(hits: Vec<&'b Candidate<'a>>) -> (Vec<&'b Candidate<'a>>, Vec<&'
     let spans: Vec<LineSpan> = cut.iter().map(|c| c.symbol.span).collect();
     cut.retain(|c| !spans.iter().any(|span| span.encloses(c.symbol.span)));
     (cut, related)
-}
-
-/// Names the caller may have meant.
-fn similar(all: &[Candidate<'_>], wanted: &str) -> Vec<String> {
-    let wanted = wanted.to_lowercase();
-    let mut names: Vec<String> = Vec::new();
-    for candidate in all {
-        let name = candidate.symbol.name.to_lowercase();
-        let close = name.len() > 2 && (name.contains(&wanted) || wanted.contains(&name));
-        let shown = candidate.path.join(".");
-        if close && !names.contains(&shown) {
-            names.push(shown);
-        }
-        if names.len() == MAX_SUGGESTIONS {
-            break;
-        }
-    }
-    names
 }

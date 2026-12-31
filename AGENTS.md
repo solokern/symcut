@@ -20,8 +20,10 @@ scripts/check-hygiene.sh
 - The library returns errors. It does not print, exit or panic.
 - `.rs` files stay at or under 500 lines.
 - JSON output only gains fields. After a change: `UPDATE_SCHEMA=1 cargo test -p symcut --test contract`.
-- After a change to outlines: `UPDATE_GOLDEN=1 cargo test -p symcut-core --test golden`, then read the
-  difference. A golden file is evidence, not a formality.
+- After a change to outlines: `UPDATE_GOLDEN=1 cargo test --workspace --test golden --test frameworks`,
+  then read the difference. A golden file is evidence, not a formality.
+- Work must grow in step with the input. A new scan needs a hostile case in
+  `crates/symcut-core/tests/adversarial.rs`.
 - No personal names, addresses, home directories or private project names, also not in tests.
 - `.github/workflows/release.yml` is generated. Change `dist-workspace.toml` and run `dist generate`.
 

@@ -87,7 +87,7 @@ impl Workspace {
     ) -> Result<Vec<Job>, Error> {
         let target = self.resolve(path)?;
         if target.is_dir {
-            let (files, left_out) = walk::source_files(self, &target, languages);
+            let (files, left_out) = walk::source_files(self, &target, languages)?;
             skipped.add(left_out);
             let job = |target: Target| {
                 Some(Job {

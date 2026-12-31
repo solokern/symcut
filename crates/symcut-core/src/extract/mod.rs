@@ -1,20 +1,28 @@
 //! Turns source text into symbols. Each language module only says what a node defines.
 
+mod attrs;
 mod definition;
 mod ecma;
 mod go;
+mod leading;
 mod lines;
 mod python;
 mod rust;
 mod swift;
+mod visit;
 
-use crate::{Language, Symbol, SymbolKind};
+use crate::{Language, Symbol};
 use definition::Definition;
 use std::time::{Duration, Instant};
-use tree_sitter::{Node, ParseOptions, ParseState, Parser, Tree};
+use tree_sitter::{Node, ParseOptions, ParseState, Parser, Point, Range, Tree};
+use visit::{Context, is_closure};
 
 /// Far beyond any real file. Hostile input can make a grammar take minutes.
 const PARSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Lines this long are written by bundlers, or hold data. A grammar takes hundreds of milliseconds
+/// to say that a megabyte of `x();` defines nothing, so it does not get to see them.
+pub(crate) const GIANT_LINE_BYTES: usize = 64 << 10;
 
 /// Definitions nested deeper are left out, so that code which visits symbols can recurse.
 const MAX_NESTING: usize = 64;
@@ -27,7 +35,8 @@ pub struct SourceOutline {
     pub symbols: Vec<Symbol>,
     /// The number of lines in the text.
     pub lines: usize,
-    /// Some syntax was not understood, so symbols may be missing.
+    /// Some syntax was not understood, or was on a line of 64 KiB or more, so symbols may be
+    /// missing.
     pub partial: bool,
 }
 
@@ -55,7 +64,8 @@ pub(crate) fn parse(
 ) -> (SourceOutline, Option<Tree>) {
     let lines = source.lines().count();
     let Some(grammar) = language.grammar() else {
-        let (symbols, partial) = lines::scan(language, source);
+        let deadline = Instant::now() + PARSE_TIMEOUT;
+        let (symbols, partial) = lines::scan(language, source, deadline);
         return (
             SourceOutline {
                 symbols,
@@ -65,10 +75,19 @@ pub(crate) fn parse(
             None,
         );
     };
-    let tree = parser
-        .set_language(&grammar)
-        .ok()
-        .and_then(|()| parse_tree(parser, source));
+    let readable = readable_ranges(source);
+    let tree = match &readable {
+        Some(ranges) if ranges.is_empty() => None,
+        // No ranges stand for the whole text. They are always set: the parser remembers them.
+        _ => parser
+            .set_language(&grammar)
+            .ok()
+            .and_then(|()| {
+                let ranges = readable.as_deref().unwrap_or_default();
+                parser.set_included_ranges(ranges).ok()
+            })
+            .and_then(|()| parse_tree(parser, source)),
+    };
     let Some(tree) = tree else {
         return (
             SourceOutline {
@@ -79,8 +98,8 @@ pub(crate) fn parse(
             None,
         );
     };
-    let symbols = collect(&tree, source, language);
-    let partial = tree.root_node().has_error();
+    let symbols = visit::collect(&tree, source, language);
+    let partial = readable.is_some() || tree.root_node().has_error();
     (
         SourceOutline {
             symbols,
@@ -89,6 +108,41 @@ pub(crate) fn parse(
         },
         Some(tree),
     )
+}
+
+/// What is between the giant lines, or `None` when there are no such lines.
+fn readable_ranges(source: &str) -> Option<Vec<Range>> {
+    if source.len() < GIANT_LINE_BYTES {
+        return None;
+    }
+    let position = |byte, row| (byte, Point::new(row, 0));
+    let mut ranges = Vec::new();
+    let mut from = position(0, 0);
+    let (mut start, mut found) = (0, false);
+    let ends = memchr::memchr_iter(b'\n', source.as_bytes()).map(|at| at + 1);
+    let ends = ends.chain((!source.ends_with('\n')).then_some(source.len()));
+    let mut add = |(start_byte, start_point), (end_byte, end_point)| {
+        if start_byte < end_byte {
+            ranges.push(Range {
+                start_byte,
+                end_byte,
+                start_point,
+                end_point,
+            });
+        }
+    };
+    let mut rows = 0;
+    for (row, end) in ends.enumerate() {
+        if end - start >= GIANT_LINE_BYTES {
+            found = true;
+            add(from, position(start, row));
+            from = position(end, row + 1);
+        }
+        start = end;
+        rows = row + 1;
+    }
+    add(from, position(source.len(), rows));
+    found.then_some(ranges)
 }
 
 fn parse_tree(parser: &mut Parser, source: &str) -> Option<Tree> {
@@ -102,171 +156,6 @@ fn parse_tree(parser: &mut Parser, source: &str) -> Option<Tree> {
         parser.reset();
     }
     tree
-}
-
-/// A node whose children are being visited.
-struct Level<'t> {
-    node: Node<'t>,
-    /// The definition made by `node`, waiting for its children.
-    symbol: Option<Symbol>,
-    children: Vec<Symbol>,
-    /// Attributes since the last sibling that was not one.
-    attributes: Vec<Node<'t>>,
-    /// The closest enclosing definition.
-    parent: Option<SymbolKind>,
-    /// How many definitions are around the children.
-    nesting: usize,
-    /// Inside a function body, where definitions are local.
-    local: bool,
-}
-
-/// Where a node is, for the language modules.
-struct Context<'a, 't> {
-    source: &'a str,
-    language: Language,
-    levels: &'a [Level<'t>],
-}
-
-impl<'a, 't> Context<'a, 't> {
-    fn text(&self, node: Node<'t>) -> &'a str {
-        self.source.get(node.byte_range()).unwrap_or_default()
-    }
-
-    fn field(&self, node: Node<'t>, name: &str) -> Option<&'a str> {
-        node.child_by_field_name(name).map(|child| self.text(child))
-    }
-
-    fn parent(&self) -> Option<SymbolKind> {
-        self.levels.last().and_then(|level| level.parent)
-    }
-
-    fn is_local(&self) -> bool {
-        self.levels.last().is_some_and(|level| level.local)
-    }
-
-    /// Attributes written before the current node, in order.
-    fn attributes(&self) -> &'a [Node<'t>] {
-        self.levels
-            .last()
-            .map_or(&[], |level| level.attributes.as_slice())
-    }
-
-    /// Enclosing nodes, closest first. `Node::parent` would search from the root every time.
-    fn ancestors(&self) -> impl Iterator<Item = Node<'t>> + 'a {
-        self.levels.iter().rev().map(|level| level.node)
-    }
-
-    fn define(&self, node: Node<'t>) -> Option<Definition<'t>> {
-        match self.language {
-            Language::Rust => rust::define(self, node),
-            Language::Swift => swift::define(self, node),
-            Language::Python => python::define(self, node),
-            Language::Go => go::define(self, node),
-            _ => ecma::define(self, node),
-        }
-    }
-}
-
-/// Visits the tree without recursion: hostile input can nest deeper than any stack.
-fn collect(tree: &Tree, source: &str, language: Language) -> Vec<Symbol> {
-    let mut cursor = tree.walk();
-    let mut levels = vec![Level {
-        node: tree.root_node(),
-        symbol: None,
-        children: Vec::new(),
-        attributes: Vec::new(),
-        parent: None,
-        nesting: 0,
-        local: false,
-    }];
-    if !cursor.goto_first_child() {
-        return Vec::new();
-    }
-    loop {
-        let node = cursor.node();
-        let next = Context {
-            source,
-            language,
-            levels: &levels,
-        }
-        .enter(node);
-        if let Some(level) = levels.last_mut() {
-            match node.kind() {
-                "attribute_item" => level.attributes.push(node),
-                kind if kind.ends_with("comment") => {}
-                _ => level.attributes.clear(),
-            }
-        }
-        if cursor.goto_first_child() {
-            levels.push(next);
-            continue;
-        }
-        attach(&mut levels, next);
-        while !cursor.goto_next_sibling() {
-            let Some(done) = levels.pop() else {
-                return Vec::new();
-            };
-            if !cursor.goto_parent() || levels.is_empty() {
-                return done.children;
-            }
-            attach(&mut levels, done);
-        }
-    }
-}
-
-impl<'t> Context<'_, 't> {
-    fn enter(&self, node: Node<'t>) -> Level<'t> {
-        let mut level = Level {
-            node,
-            symbol: None,
-            children: Vec::new(),
-            attributes: Vec::new(),
-            parent: self.parent(),
-            nesting: self.levels.last().map_or(0, |level| level.nesting),
-            local: self.is_local() || is_closure(node.kind()),
-        };
-        if !node.is_named() || level.nesting >= MAX_NESTING {
-            return level;
-        }
-        if let Some(definition) = self.define(node) {
-            level.local |= definition.opens_function();
-            let mut symbol = definition.into_symbol(self);
-            symbol.detail |= self.is_local();
-            level.parent = Some(symbol.kind);
-            level.nesting += 1;
-            level.symbol = Some(symbol);
-        }
-        level
-    }
-}
-
-/// Hands a finished level to the one around it.
-fn attach(levels: &mut [Level<'_>], done: Level<'_>) {
-    let Some(around) = levels.last_mut() else {
-        return;
-    };
-    match done.symbol {
-        Some(mut symbol) => {
-            symbol.children = done.children;
-            around.children.push(symbol);
-        }
-        None if around.children.is_empty() => around.children = done.children,
-        None => around.children.extend(done.children),
-    }
-}
-
-/// A nameless function: what it holds is local.
-fn is_closure(kind: &str) -> bool {
-    matches!(
-        kind,
-        "arrow_function"
-            | "function_expression"
-            | "generator_function"
-            | "closure_expression"
-            | "lambda_literal"
-            | "lambda"
-            | "func_literal"
-    )
 }
 
 /// The first named child of a kind.
@@ -310,10 +199,55 @@ mod tests {
     }
 
     #[test]
+    fn giant_lines_are_stepped_over() {
+        let giant = format!("const data = [{}];", "0,".repeat(GIANT_LINE_BYTES));
+        let names = |source: &str| -> (Vec<(String, usize)>, bool) {
+            let outline = outline_source(Language::JavaScript, source);
+            let symbols = outline.symbols.into_iter();
+            let found = symbols.map(|s| (s.name, s.span.start)).collect();
+            (found, outline.partial)
+        };
+        let at = |name: &str, line| (name.to_owned(), line);
+        let around = format!("function a() {{}}\n{giant}\nfunction b() {{}}\n");
+        assert_eq!(names(&around), (vec![at("a", 1), at("b", 3)], true));
+        let last = format!("function a() {{}}\n{giant}");
+        assert_eq!(names(&last), (vec![at("a", 1)], true));
+        assert_eq!(names(&giant), (vec![], true));
+        // The next file is read as a whole again.
+        let mut parser = Parser::new();
+        let _ = parse(&mut parser, Language::JavaScript, &around);
+        let next = parse(&mut parser, Language::JavaScript, "function c() {}\n").0;
+        assert_eq!((next.symbols.len(), next.partial), (1, false));
+    }
+
+    #[test]
+    fn a_scan_past_its_deadline_says_so() {
+        let source = "int a(void) {\n}\n".repeat(3);
+        let (all, partial) = lines::scan(Language::C, &source, Instant::now() + PARSE_TIMEOUT);
+        assert_eq!((all.len(), partial), (3, false));
+        let (some, partial) = lines::scan(Language::C, &source, Instant::now());
+        assert_eq!((some.len(), partial), (0, true));
+    }
+
+    #[test]
+    fn an_impl_is_named_after_its_innermost_type() {
+        for (target, name) in [
+            ("Bar", "Bar"),
+            ("&Bar<T>", "Bar"),
+            ("&'a mut path::Bar<T>", "Bar"),
+            ("&&Bar<&str>", "Bar"),
+        ] {
+            let source = format!("impl<'a, T> Foo for {target} {{}}\n");
+            let symbols = outline_source(Language::Rust, &source).symbols;
+            assert_eq!(symbols[0].name, name, "{target}");
+        }
+    }
+
+    #[test]
     fn deep_nesting_does_not_overflow_the_stack() {
         let parentheses = ("fn a() { ", "(", "1", ")", " }");
-        let functions = ("", "fn a() { ", "", "}", "");
-        let modules = ("", "mod a { ", "fn a() {}", "}", "");
+        let functions = ("", "fn a() {\n", "", "}", "");
+        let modules = ("", "mod a {\n", "fn a() {}", "}", "");
         for (start, open, middle, close, end) in [parentheses, functions, modules] {
             let depth = 20_000;
             let source = [

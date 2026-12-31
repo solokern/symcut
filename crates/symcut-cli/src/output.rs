@@ -5,7 +5,7 @@ use crate::config::{Limits, Pattern, Setting};
 use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings, json_schema};
 use serde::{Serialize, Serializer};
 use std::borrow::Cow;
-use symcut_core::Error;
+use symcut_core::{Error, Located};
 
 /// Raised when a field is removed or changes its meaning. New fields do not raise it.
 const SCHEMA_VERSION: u32 = 1;
@@ -51,8 +51,13 @@ pub(crate) enum Document {
 pub(crate) struct OutlineDocument {
     pub(crate) schema_version: SchemaVersion,
     pub(crate) files: Vec<OutlineFile>,
-    /// Definitions and files left out to stay within `max_lines` and `budget`.
+    /// The sum of `omitted_files` and `omitted_symbols`.
     pub(crate) omitted: usize,
+    /// Files left out to stay within `max_lines` and `budget`.
+    pub(crate) omitted_files: usize,
+    /// Top-level definitions left out of the files that are shown, for the same reason. Nested
+    /// ones are counted in `folded`.
+    pub(crate) omitted_symbols: usize,
     pub(crate) skipped: Skipped,
     /// Paths that could not be outlined.
     pub(crate) errors: Vec<Problem>,
@@ -76,6 +81,10 @@ pub(crate) struct OutlineFile {
 pub(crate) struct OutlineSymbol {
     pub(crate) kind: &'static str,
     pub(crate) name: String,
+    /// Attributes and decorators, as in `@app.get("/")`. Compiler hints are left out, and long
+    /// argument lists are cut after the first argument.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attrs: Vec<String>,
     pub(crate) signature: String,
     /// The first line, 1-based.
     pub(crate) start: usize,
@@ -106,14 +115,15 @@ pub(crate) struct SliceMatch {
     #[serde(flatten)]
     pub(crate) location: Location,
     pub(crate) signature: String,
-    /// The first line in `code`. Differs from `start` when context was asked for.
+    /// The first line in `code`. Before `start` when a comment documents the definition, or when
+    /// context was asked for.
     pub(crate) code_start: usize,
     /// The last line in `code`.
     pub(crate) code_end: usize,
     pub(crate) code: String,
 }
 
-#[derive(Debug, JsonSchema, Serialize)]
+#[derive(Clone, Debug, JsonSchema, Serialize)]
 pub(crate) struct Location {
     pub(crate) kind: &'static str,
     /// With the enclosing names, as in `Store.open`.
@@ -122,6 +132,17 @@ pub(crate) struct Location {
     pub(crate) start: usize,
     /// The last line, inclusive.
     pub(crate) end: usize,
+}
+
+impl From<&Located> for Location {
+    fn from(found: &Located) -> Self {
+        Self {
+            kind: found.kind.as_str(),
+            name: found.name.clone(),
+            start: found.span.start,
+            end: found.span.end,
+        }
+    }
 }
 
 /// `symcut refs`
@@ -193,13 +214,31 @@ pub(crate) struct Problem {
     pub(crate) code: &'static str,
     /// For people. May change between releases.
     pub(crate) message: String,
+    /// For `SYMBOL_NOT_FOUND`: definitions with a similar name, most similar first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) similar: Vec<Location>,
+}
+
+impl Problem {
+    pub(crate) fn new(code: &'static str, message: String) -> Self {
+        Self {
+            code,
+            message,
+            similar: Vec::new(),
+        }
+    }
 }
 
 impl From<&Error> for Problem {
     fn from(error: &Error) -> Self {
+        let similar = match error {
+            Error::SymbolNotFound { similar, .. } => similar.as_slice(),
+            _ => &[],
+        };
         Self {
             code: error.code(),
             message: error.to_string(),
+            similar: similar.iter().map(Location::from).collect(),
         }
     }
 }

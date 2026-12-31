@@ -1,13 +1,35 @@
 //! `refs`: where a name is used, and inside which definition.
 
 use crate::{
-    Error, Language, Result, Skipped, Symbol, Workspace, extract, parallel, text, walk,
+    Error, Language, Result, Skipped, SourceOutline, Symbol, Workspace,
+    extract::{self, GIANT_LINE_BYTES},
+    parallel, text, walk,
     workspace::Target,
 };
 use memchr::memmem::Finder;
+use std::{collections::HashSet, ops::Range, ptr};
 use tree_sitter::{Parser, Tree};
 
 const LINE_CHARS: usize = 140;
+/// Mentions on one line that are looked at to decide what the line is.
+const HITS_PER_LINE: usize = 256;
+/// Words before a name that is being defined, for lines that are not parsed.
+const DEFINING_WORDS: &[&str] = &[
+    "class",
+    "const",
+    "def",
+    "enum",
+    "fn",
+    "fun",
+    "func",
+    "function",
+    "interface",
+    "let",
+    "struct",
+    "trait",
+    "type",
+    "var",
+];
 
 /// What a mention of a name is. Ordered by how much it matters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -84,8 +106,9 @@ impl Workspace {
     /// Finds whole-word mentions of `symbol` in source files. `languages` narrows the search;
     /// empty means every language.
     ///
-    /// Names are matched as text and explained with the syntax tree. Two unrelated
-    /// definitions with one name are not told apart.
+    /// Names are matched as text and explained with the syntax tree. Two unrelated definitions
+    /// with one name are not told apart. On lines of 64 KiB or more, as in minified bundles, a
+    /// name is judged by the word before it.
     ///
     /// ```
     /// use symcut_core::{Policy, RefKind, Workspace};
@@ -102,7 +125,8 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidSymbol`] when `symbol` is empty or holds white space.
+    /// [`Error::InvalidSymbol`] when `symbol` is empty or holds white space, and
+    /// [`Error::InvalidRules`] for a directory whose own rules cannot be read.
     pub fn refs(&self, symbol: &str, languages: &[Language]) -> Result<RefsReport> {
         if symbol.is_empty() || symbol.contains(char::is_whitespace) {
             return Err(Error::InvalidSymbol {
@@ -113,7 +137,7 @@ impl Workspace {
             finder: Finder::new(symbol),
             name: symbol,
         };
-        let (targets, skipped) = walk::source_files(self, &self.top(), languages);
+        let (targets, skipped) = walk::source_files(self, &self.top(), languages)?;
         let mut report = RefsReport {
             skipped,
             ..RefsReport::default()
@@ -153,38 +177,130 @@ impl Workspace {
         if hits.is_empty() {
             return Ok(Vec::new());
         }
-        let (outline, tree) = extract::parse(parser, language, &source);
-        let mut refs: Vec<Reference> = Vec::new();
-        let (mut line, mut counted) = (1, 0);
-        for at in hits {
-            let passed = source.as_bytes().get(counted..at).unwrap_or_default();
-            line += memchr::memchr_iter(b'\n', passed).count();
-            counted = at;
-            let start = source
-                .get(..at)
-                .and_then(|s| s.rfind('\n'))
-                .map_or(0, |i| i + 1);
-            let text = source
-                .get(start..)
-                .and_then(|s| s.lines().next())
-                .unwrap_or_default();
-            let kind = if defines(&outline.symbols, needle.name, line) {
-                RefKind::Definition
-            } else {
-                classify(tree.as_ref(), at, needle.name.len(), text)
-            };
-            if let Some(last) = refs.last_mut().filter(|r| r.line == line) {
-                last.kind = last.kind.min(kind);
-                continue;
+        let lines = lines_with(&source, &hits);
+        let numbers: Vec<usize> = lines.iter().map(|line| line.number).collect();
+        let is_worth_parsing = lines.iter().any(|line| !line.is_giant());
+        let (outline, tree) = if is_worth_parsing {
+            extract::parse(parser, language, &source)
+        } else {
+            (SourceOutline::default(), None)
+        };
+        let mut defining = HashSet::new();
+        definition_lines(&outline.symbols, needle.name, &mut defining);
+        let mut around = vec![Vec::new(); lines.len()];
+        enclosing(&outline.symbols, needle.name, &numbers, &mut around);
+
+        let references = lines.iter().zip(around).map(|(line, within)| {
+            let hits = hits.get(line.hits.clone()).unwrap_or_default();
+            Reference {
+                line: line.number,
+                kind: if defining.contains(&line.number) {
+                    RefKind::Definition
+                } else {
+                    line.classify(tree.as_ref(), hits, needle.name.len())
+                },
+                within: within.join("."),
+                text: text::window(line.text, line.offset(hits), LINE_CHARS),
             }
-            refs.push(Reference {
-                line,
-                kind,
-                within: enclosing(&outline.symbols, needle.name, line),
-                text: text::window(text, at - start, LINE_CHARS),
-            });
+        });
+        Ok(references.collect())
+    }
+}
+
+/// A line that mentions the name at least once.
+struct Line<'a> {
+    /// 1-based.
+    number: usize,
+    /// The byte where it starts in the source.
+    start: usize,
+    text: &'a str,
+    /// Which of all mentions are on this line.
+    hits: Range<usize>,
+}
+
+/// Groups mentions, which are in order, by line. Every byte is looked at once.
+fn lines_with<'a>(source: &'a str, hits: &[usize]) -> Vec<Line<'a>> {
+    let bytes = source.as_bytes();
+    let mut lines: Vec<Line<'a>> = Vec::new();
+    // The line break at or after the last mention, and how many come before it.
+    let (mut end, mut number) = (0, 1);
+    for (index, &at) in hits.iter().enumerate() {
+        if let Some(line) = lines.last_mut().filter(|_| at < end) {
+            line.hits.end = index + 1;
+            continue;
         }
-        Ok(refs)
+        let passed = bytes.get(end..at).unwrap_or_default();
+        number += memchr::memchr_iter(b'\n', passed).count();
+        let start = memchr::memrchr(b'\n', passed).map_or(end, |i| end + i + 1);
+        let rest = bytes.get(at..).unwrap_or_default();
+        end = memchr::memchr(b'\n', rest).map_or(source.len(), |i| at + i);
+        let text = source.get(start..end).unwrap_or_default();
+        lines.push(Line {
+            number,
+            start,
+            text: text.strip_suffix('\r').unwrap_or(text),
+            hits: index..index + 1,
+        });
+    }
+    lines
+}
+
+impl Line<'_> {
+    /// True for lines that are not parsed.
+    fn is_giant(&self) -> bool {
+        self.text.len() >= GIANT_LINE_BYTES
+    }
+
+    /// Where the first mention is on the line.
+    fn offset(&self, hits: &[usize]) -> usize {
+        hits.first().map_or(0, |at| at - self.start)
+    }
+
+    /// The most important mention on a line that is not known to define the name.
+    fn classify(&self, tree: Option<&Tree>, hits: &[usize], len: usize) -> RefKind {
+        let tree = tree.filter(|_| !self.is_giant());
+        let mut best = RefKind::Comment;
+        for at in hits.iter().take(HITS_PER_LINE) {
+            let kind = match tree {
+                Some(tree) => by_syntax(tree, *at, len),
+                None => self.by_words(at - self.start),
+            };
+            best = best.min(kind);
+            if best <= RefKind::Reference {
+                break;
+            }
+        }
+        best
+    }
+
+    /// Judges a mention by the text before it, where there is no tree.
+    fn by_words(&self, at: usize) -> RefKind {
+        let comments = ["//", "/*", "* ", "#"];
+        let line = self.text.trim_start();
+        if comments.iter().any(|mark| line.starts_with(mark)) {
+            return RefKind::Comment;
+        }
+        let before = self.text.get(..at).unwrap_or_default().trim_end();
+        let word = before.rsplit(|c: char| !c.is_alphanumeric()).next();
+        let defines = word.is_some_and(|word| DEFINING_WORDS.contains(&word));
+        if defines && self.is_giant() {
+            RefKind::Definition
+        } else {
+            RefKind::Reference
+        }
+    }
+}
+
+/// Judges a mention by the smallest node around it.
+fn by_syntax(tree: &Tree, at: usize, len: usize) -> RefKind {
+    let node = tree.root_node().descendant_for_byte_range(at, at + len);
+    let kind = node.map_or("", |node| node.kind());
+    if kind.contains("comment") {
+        RefKind::Comment
+    } else if kind.contains("string") || kind.contains("str_text") {
+        RefKind::String
+    } else {
+        RefKind::Reference
     }
 }
 
@@ -215,53 +331,46 @@ impl Needle<'_> {
     }
 }
 
-/// Judges a mention by the smallest node around it.
-fn classify(tree: Option<&Tree>, at: usize, len: usize, line: &str) -> RefKind {
-    let Some(node) = tree.and_then(|t| t.root_node().descendant_for_byte_range(at, at + len))
-    else {
-        let comment = ["//", "/*", "* ", "#"]
-            .iter()
-            .any(|c| line.trim_start().starts_with(c));
-        return if comment {
-            RefKind::Comment
-        } else {
-            RefKind::Reference
-        };
-    };
-    let kind = node.kind();
-    if kind.contains("comment") {
-        RefKind::Comment
-    } else if kind.contains("string") || kind.contains("str_text") {
-        RefKind::String
-    } else {
-        RefKind::Reference
+/// Collects the lines where `name` is defined.
+fn definition_lines(symbols: &[Symbol], name: &str, lines: &mut HashSet<usize>) {
+    for symbol in symbols {
+        if symbol.answers_to(name) && !symbol.kind.extends_type() {
+            lines.insert(symbol.name_line);
+        }
+        definition_lines(&symbol.children, name, lines);
     }
 }
 
-/// True when a definition of `name` is written on this line.
-fn defines(symbols: &[Symbol], name: &str, line: usize) -> bool {
-    let around = symbols.iter().filter(|s| s.span.contains(line));
-    around
-        .into_iter()
-        .any(|s| s.is_named_on(line, name) || defines(&s.children, name, line))
-}
-
-/// The definitions around a line. A definition is not inside itself.
-fn enclosing(symbols: &[Symbol], name: &str, line: usize) -> String {
-    let mut names: Vec<&str> = Vec::new();
-    let mut level = symbols;
-    loop {
-        let around = level
-            .iter()
-            .filter(|s| s.span.contains(line) && !s.name.is_empty());
-        let Some(symbol) = around.min_by_key(|s| s.span.end - s.span.start) else {
-            return names.join(".");
-        };
-        names.extend(symbol.receiver.as_deref());
-        if symbol.name_line != line || !symbol.answers_to(name) {
-            names.push(&symbol.name);
+/// Names the definitions around each line, outermost first. A definition is not inside itself.
+///
+/// Lines are in order. Symbols of one level share no more than their first and last line, so
+/// this takes one step per symbol and line, not one per pair.
+fn enclosing<'s>(symbols: &'s [Symbol], name: &str, lines: &[usize], names: &mut [Vec<&'s str>]) {
+    let mut closest: Vec<Option<&Symbol>> = vec![None; lines.len()];
+    for symbol in symbols.iter().filter(|s| !s.name.is_empty()) {
+        let height = |s: &Symbol| s.span.end - s.span.start;
+        let from = lines.partition_point(|line| *line < symbol.span.start);
+        let to = lines.partition_point(|line| *line <= symbol.span.end);
+        for slot in closest.get_mut(from..to).unwrap_or_default() {
+            if slot.is_none_or(|other| height(symbol) < height(other)) {
+                *slot = Some(symbol);
+            }
         }
-        level = &symbol.children;
+    }
+    let (mut lines, mut names) = (lines, names);
+    for run in closest.chunk_by(|a, b| a.map(ptr::from_ref) == b.map(ptr::from_ref)) {
+        let (inside, later_lines) = lines.split_at(run.len());
+        let (inside_names, later_names) = names.split_at_mut(run.len());
+        if let Some(Some(symbol)) = run.first() {
+            for (line, names) in inside.iter().zip(inside_names.iter_mut()) {
+                names.extend(symbol.receiver.as_deref());
+                if symbol.name_line != *line || !symbol.answers_to(name) {
+                    names.push(&symbol.name);
+                }
+            }
+            enclosing(&symbol.children, name, inside, inside_names);
+        }
+        (lines, names) = (later_lines, later_names);
     }
 }
 
@@ -294,5 +403,37 @@ mod tests {
     fn a_symbol_without_letters_needs_no_boundary() {
         assert_eq!(count("a==b", "==", false), 1);
         assert_eq!(count("Store::open", "Store::", false), 1);
+    }
+
+    #[test]
+    fn lines_are_numbered_once_and_keep_their_mentions() {
+        let source = "x x\r\n\n  x\ny\nx";
+        let hits = [0, 2, 8, 12];
+        let lines = lines_with(source, &hits);
+        let found: Vec<_> = lines
+            .iter()
+            .map(|l| (l.number, l.start, l.text, l.hits.clone()))
+            .collect();
+        assert_eq!(
+            found,
+            [(1, 0, "x x", 0..2), (3, 6, "  x", 2..3), (5, 12, "x", 3..4)]
+        );
+    }
+
+    #[test]
+    fn giant_lines_are_judged_by_the_word_before() {
+        let judge = |start: &str| {
+            let text = format!("{start}{}", " ".repeat(GIANT_LINE_BYTES));
+            let line = Line {
+                number: 1,
+                start: 0,
+                text: &text,
+                hits: 0..1,
+            };
+            line.classify(None, &[start.len() - 1], 1)
+        };
+        assert_eq!(judge("a();function x"), RefKind::Definition);
+        assert_eq!(judge("a();myfunction x"), RefKind::Reference);
+        assert_eq!(judge("a();x"), RefKind::Reference);
     }
 }

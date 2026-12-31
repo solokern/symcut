@@ -66,6 +66,25 @@ fn a_repository_can_only_tighten() {
 }
 
 #[test]
+fn a_file_overrides_its_own_preset() {
+    let project = Project::new(&[("a.rs", "")]);
+    let max_lines = || setting(&project, &[], "max_lines");
+    project.write(
+        ".symcut.toml",
+        "preset = \"strict\"\n[limits]\nmax_lines = 250\n",
+    );
+    assert_eq!(max_lines(), (250.into(), "repo".into()));
+    // What the file does not mention comes from the preset.
+    assert_eq!(
+        setting(&project, &[], "max_refs"),
+        (25.into(), "repo".into())
+    );
+    // The result still has to be tighter than what the user chose.
+    project.user_config("[limits]\nmax_lines = 200\n");
+    assert_eq!(max_lines(), (200.into(), "user".into()));
+}
+
+#[test]
 fn nobody_can_raise_the_size_ceiling_or_open_the_floor() {
     let project = Project::new(&[(".env", "KEY=1"), ("secrets/config.yaml", "a: 1")]);
     project.user_config("[limits]\nmax_file_bytes = 99999999999\n");
@@ -148,6 +167,50 @@ fn repository_rules_hold_in_every_directory_and_narrower_root() {
     let run = project.run_in("repo/src", &["outline", "."]);
     assert!(run.out.starts_with("c.rs (1 lines, rust)"), "{}", run.out);
     assert!(run.out.ends_with("skipped 1 denied\n"), "{}", run.out);
+}
+
+#[test]
+fn a_config_below_the_start_counts_for_its_directory() {
+    let rules = "preset = \"strict\"\n[paths]\nignore = [\"gen.rs\"]\ndeny = [\"private.rs\"]\n";
+    let project = Project::new(&[
+        ("private.rs", "fn top() {}"),
+        ("sub/.symcut.toml", rules),
+        ("sub/private.rs", "fn hidden() {}"),
+        ("sub/gen.rs", "fn generated() {}"),
+        ("sub/dump.db/x.rs", "fn dumped() {}"),
+        ("sub/open.rs", "fn open() {}"),
+    ]);
+    let inside = project.run_in("sub", &["outline", "."]);
+    assert_eq!(
+        inside.out,
+        "open.rs (1 lines, rust)\n 1 fn open()\nskipped 2 denied\n"
+    );
+    let outside = project.run(&["outline", "sub", "--root", "."]);
+    assert_eq!(outside.out, inside.out.replace("open.rs", "sub/open.rs"));
+    let everything = project.run(&["outline", ".", "--root", "."]).out;
+    assert!(everything.contains("fn top()") && !everything.contains("hidden"));
+    for args in [
+        &["outline", "sub/private.rs", "--root", "."][..],
+        &["slice", "sub/private.rs", "hidden"],
+        &["slice", "sub/dump.db/x.rs", "dumped"],
+    ] {
+        let run = project.run(args);
+        assert_eq!(run.code, 3, "{args:?}: {}", run.out);
+        assert!(run.err.contains("POLICY_DENIED"), "{}", run.err);
+    }
+    assert_eq!(project.run(&["refs", "hidden"]).code, 1);
+    // A mistake in a deny list is not passed over.
+    project.write("sub/.symcut.toml", "deny = [\"private.rs\"]\n");
+    for args in [
+        &["outline", "."][..],
+        &["refs", "hidden"],
+        &["slice", "sub/open.rs", "open"],
+    ] {
+        let run = project.run(args);
+        assert_eq!(run.code, 3, "{args:?}: {}", run.out);
+        assert!(run.err.contains("INVALID_CONFIG: "), "{}", run.err);
+        assert!(run.err.contains("sub/.symcut.toml"), "{}", run.err);
+    }
 }
 
 #[test]

@@ -12,10 +12,20 @@
 use std::{fmt::Write, fs, path::Path};
 use symcut_core::{Language, Symbol, outline_source};
 
-/// One line per symbol. `~` marks details that outlines leave out.
+/// One line per symbol. `~` marks details that outlines leave out, `=` marks stored state, and
+/// `doc` is the line where the documentation starts.
 fn listing(symbols: &[Symbol], level: usize, out: &mut String) {
     for s in symbols {
-        let mark = if s.detail { "~" } else { "" };
+        let mark = match (s.detail, s.stored) {
+            (true, _) => "~",
+            (_, true) => "=",
+            _ => "",
+        };
+        let docs = s
+            .doc_line
+            .map(|line| format!(" doc {line}"))
+            .unwrap_or_default();
+        let attrs: String = s.attrs.iter().flat_map(|a| [a, " "]).collect();
         let folded = if s.folded { " folded" } else { "" };
         let receiver = s
             .receiver
@@ -31,7 +41,7 @@ fn listing(symbols: &[Symbol], level: usize, out: &mut String) {
         let name = format!("{mark}{} {receiver}{}{aliases}{folded}", s.kind, s.name);
         writeln!(
             out,
-            "{indent}{} {name} @{} | {}",
+            "{indent}{} {name} @{}{docs} | {attrs}{}",
             s.span, s.name_line, s.signature
         )
         .unwrap();

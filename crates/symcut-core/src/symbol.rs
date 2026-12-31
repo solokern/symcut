@@ -122,14 +122,23 @@ pub struct Symbol {
     pub aliases: Vec<String>,
     /// The type it belongs to when it is not written inside it, as with Go methods.
     pub receiver: Option<String>,
-    /// The declaration on one line, without body, comments and attributes.
+    /// Attributes and decorators, each on one line. Long argument lists are cut after the first
+    /// argument, and hints for a compiler or linter are left out.
+    pub attrs: Vec<String>,
+    /// The declaration on one line, without body, comments, attributes and initial values.
     pub signature: String,
     /// The lines it covers, including attributes and decorators.
     pub span: LineSpan,
+    /// Where the comment that documents it starts, when one is right above `span`.
+    pub doc_line: Option<usize>,
     /// The line its name is on.
     pub name_line: usize,
-    /// Findable by name but left out of outlines: fields, plain values and local functions.
+    /// Findable by name but left out of outlines: private values, local functions, and members
+    /// that the signature around them shows already.
     pub detail: bool,
+    /// State or data rather than code: a field, an enum case or a stored property. Outlines that
+    /// run out of room fold these first.
+    pub stored: bool,
     /// Outlined as one line with a count, as with Rust test modules.
     pub folded: bool,
     /// Definitions written inside it.
@@ -146,10 +155,5 @@ impl Symbol {
     /// Children that belong in an outline.
     pub fn outlined(&self) -> impl Iterator<Item = &Self> {
         self.children.iter().filter(|c| !c.detail)
-    }
-
-    /// True when `line` holds the name of this definition, called `name`.
-    pub(crate) fn is_named_on(&self, line: usize, name: &str) -> bool {
-        self.name_line == line && self.answers_to(name) && !self.kind.extends_type()
     }
 }

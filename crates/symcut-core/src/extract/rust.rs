@@ -2,14 +2,23 @@ use super::{Context, Definition, definition::body_start};
 use crate::SymbolKind as Kind;
 use tree_sitter::Node;
 
-pub(super) fn define<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> {
-    let member = matches!(cx.parent(), Some(Kind::Impl | Kind::Trait));
-    let name = node.child_by_field_name("name");
-    let new = |kind| name.map(|n| Definition::new(kind, cx.text(n), node).named_at(n));
-    let definition = match node.kind() {
-        "function_item" | "function_signature_item" => {
-            new(if member { Kind::Method } else { Kind::Function })?.function()
-        }
+pub(super) fn define<'t>(
+    cx: &Context<'_, 't>,
+    node: Node<'t>,
+    kind: &str,
+) -> Option<Definition<'t>> {
+    let new = |kind| {
+        let name = node.child_by_field_name("name")?;
+        Some(Definition::new(kind, cx.text(name), node).named_at(name))
+    };
+    let member = || matches!(cx.parent(), Some(Kind::Impl | Kind::Trait));
+    Some(match kind {
+        "function_item" | "function_signature_item" => new(if member() {
+            Kind::Method
+        } else {
+            Kind::Function
+        })?
+        .function(),
         "struct_item" => {
             let body = node.child_by_field_name("body");
             let is_tuple = body.is_some_and(|b| b.kind() == "ordered_field_declaration_list");
@@ -24,8 +33,9 @@ pub(super) fn define<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definit
         "union_item" => new(Kind::Union)?,
         "trait_item" => new(Kind::Trait)?,
         "impl_item" => {
+            // `impl Trait for &Bar<T>` is about `Bar`.
             let mut target = node.child_by_field_name("type")?;
-            if let Some(inner) = target.child_by_field_name("type") {
+            while let Some(inner) = target.child_by_field_name("type") {
                 target = inner;
             }
             Definition::new(Kind::Impl, cx.text(target).rsplit("::").next()?, node)
@@ -45,14 +55,16 @@ pub(super) fn define<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definit
         "type_item" | "associated_type" => new(Kind::Type)?,
         "macro_definition" => {
             // `macro_rules! name`, without the rules.
-            new(Kind::Macro)?.head_to(name?.end_byte())
+            let name = node.child_by_field_name("name")?;
+            new(Kind::Macro)?.head_to(name.end_byte())
         }
-        "field_declaration" | "enum_variant" => new(Kind::Field)?.detail_if(true),
+        // The fields of a variant are part of its signature.
+        "field_declaration" => new(Kind::Field)?.detail_if(cx.parent() == Some(Kind::Field)),
+        "enum_variant" => {
+            let value = node.child_by_field_name("value");
+            new(Kind::Field)?.head_to(value.map_or(node.end_byte(), |v| v.start_byte()))
+        }
         _ => return None,
-    };
-    Some(match cx.attributes().first() {
-        Some(attribute) => definition.starting_at(*attribute),
-        None => definition,
     })
 }
 

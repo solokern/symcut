@@ -18,6 +18,11 @@ use std::{
     process::ExitCode,
 };
 
+/// Used by the C code of the parsers too: the crate replaces `malloc` as a whole.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const AGENT_GUIDE: &str = include_str!("agent-guide.md");
 
 fn main() -> ExitCode {

@@ -210,8 +210,7 @@ impl Masker<'_> {
     /// Hides the lines between `<<EOF` and `EOF`. The rest of the first line stays.
     fn heredoc(&mut self) -> bool {
         let rest = self.source.get(self.at + 2..).unwrap_or_default();
-        let (line, body) = rest.split_once('\n').unwrap_or((rest, ""));
-        let word = line.trim_start_matches('-').trim_start();
+        let word = rest.trim_start_matches('-').trim_start_matches([' ', '\t']);
         let word = word
             .split(|c: char| c.is_whitespace() || ";|&)<>".contains(c))
             .next();
@@ -219,6 +218,8 @@ impl Masker<'_> {
         if word.is_empty() || !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
             return false;
         }
+        // Only now: a line of many `<<` that are no here-documents must not be read for each.
+        let (line, body) = rest.split_once('\n').unwrap_or((rest, ""));
         self.at += 2 + line.len() + 1;
         for line in body.split_inclusive('\n') {
             self.at += line.len();

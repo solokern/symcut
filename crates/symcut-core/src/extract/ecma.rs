@@ -4,15 +4,18 @@ use super::{Context, Definition, definition::body_start, is_closure};
 use crate::{Language, SymbolKind as Kind};
 use tree_sitter::Node;
 
-/// Longest callee shown for `const X = callee(…)`.
-const CALLEE_CHARS: usize = 40;
-
-pub(super) fn define<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> {
-    let name = node.child_by_field_name("name");
-    let new = |kind| name.map(|n| Definition::new(kind, cx.text(n), node).named_at(n));
-    Some(match node.kind() {
+pub(super) fn define<'t>(
+    cx: &Context<'_, 't>,
+    node: Node<'t>,
+    kind: &str,
+) -> Option<Definition<'t>> {
+    let new = |kind| {
+        let name = node.child_by_field_name("name")?;
+        Some(Definition::new(kind, cx.text(name), node).named_at(name))
+    };
+    Some(match kind {
         "function_declaration" | "generator_function_declaration" | "function_signature" => {
-            new(function_kind(cx, cx.text(name?)))?
+            new(function_kind(cx, cx.field(node, "name")?))?
                 .within(outer(cx, node))
                 .function()
         }
@@ -21,17 +24,34 @@ pub(super) fn define<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definit
         }
         "interface_declaration" => new(Kind::Interface)?.within(outer(cx, node)),
         "enum_declaration" => new(Kind::Enum)?.within(outer(cx, node)),
-        "type_alias_declaration" => new(Kind::Type)?.within(outer(cx, node)),
+        "type_alias_declaration" => {
+            let value = node.child_by_field_name("value")?;
+            let members = value.start_byte();
+            new(Kind::Type)?
+                .within(outer(cx, node))
+                .head_to(if is_record(value) {
+                    members
+                } else {
+                    node.end_byte()
+                })
+        }
         "internal_module" | "module" => {
-            let name = cx.text(name?).trim_matches(['"', '\'']);
+            let name = cx.field(node, "name")?.trim_matches(['"', '\'']);
             Definition::new(Kind::Module, name, node).within(outer(cx, node))
         }
         "method_definition" | "method_signature" | "abstract_method_signature" => {
-            let member = matches!(cx.parent(), Some(Kind::Class | Kind::Interface));
+            let member = cx.parent() == Some(Kind::Class) || is_member(cx);
             new(Kind::Method)?.function().detail_if(!member)
         }
         "public_field_definition" | "field_definition" => class_field(cx, node)?,
-        "property_signature" => new(Kind::Field)?.detail_if(true),
+        "property_signature" | "index_signature" => new(Kind::Field)?.detail_if(!is_member(cx)),
+        "enum_assignment" => {
+            let value = node.child_by_field_name("value")?;
+            new(Kind::Field)?.head_to(value.start_byte())
+        }
+        "property_identifier" if cx.ancestors().next()?.kind() == "enum_body" => {
+            Definition::new(Kind::Field, cx.text(node), node)
+        }
         "pair" => {
             let key = node.child_by_field_name("key")?;
             let value = node
@@ -47,6 +67,26 @@ pub(super) fn define<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definit
         "export_statement" => export(cx, node)?,
         _ => return None,
     })
+}
+
+/// True for the braces in `type Point = { x: number }`, whose members are outlined one by one.
+/// Index signatures alone, as in mapped types, say more in one piece.
+fn is_record(value: Node<'_>) -> bool {
+    let first = value.named_child(0);
+    value.kind() == "object_type" && first.is_some_and(|f| f.kind() != "index_signature")
+}
+
+/// True right inside an interface or a record type, false in the type of a parameter or field.
+fn is_member(cx: &Context<'_, '_>) -> bool {
+    let mut around = cx.ancestors();
+    let (Some(body), Some(owner)) = (around.next(), around.next()) else {
+        return false;
+    };
+    match owner.kind() {
+        "interface_declaration" => true,
+        "type_alias_declaration" => is_record(body),
+        _ => false,
+    }
 }
 
 fn function_kind(cx: &Context<'_, '_>, name: &str) -> Kind {
@@ -80,14 +120,19 @@ fn class_field<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t
     } else {
         Kind::Field
     };
-    let head_end = match closure {
-        Some(closure) => body_start(closure),
-        None => value.map_or(node.end_byte(), |v| v.start_byte()),
-    };
-    let field = Definition::new(kind, cx.text(name), node)
-        .named_at(name)
-        .head_to(head_end);
-    Some(field.detail_if(closure.is_none()))
+    let field = Definition::new(kind, cx.text(name), node).named_at(name);
+    Some(match (closure, value) {
+        (Some(closure), _) => field.head_to(body_start(closure)),
+        (None, Some(value)) => {
+            // Without an annotation, `new Map(…)` is all there is to tell the type.
+            let is_annotated = node.child_by_field_name("type").is_some();
+            let callee = cx.callee(value).filter(|_| !is_annotated);
+            field
+                .head_to(value.start_byte())
+                .tail(callee.map(|c| format!(" = {c}(…)")).unwrap_or_default())
+        }
+        (None, None) => field,
+    })
 }
 
 fn variable<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> {
@@ -109,7 +154,7 @@ fn variable<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> 
         _ if cx.is_local() => return None,
         None => new(Kind::Constant),
         Some(v) => {
-            let callee = callee(cx, v);
+            let callee = cx.callee(v);
             let is_import = callee.as_deref() == Some("require");
             new(Kind::Constant)
                 .head_to(v.start_byte())
@@ -118,17 +163,6 @@ fn variable<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> 
                 .detail_if(is_import)
         }
     })
-}
-
-/// The called name in `memo(…)`, `z.object(…)` or `new Map(…)`. Arguments are never shown.
-fn callee<'t>(cx: &Context<'_, 't>, value: Node<'t>) -> Option<String> {
-    let (keyword, text) = match cx.field(value, "function") {
-        Some(function) => ("", function),
-        None => ("new ", cx.field(value, "constructor")?),
-    };
-    let plain = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '$');
-    let is_short = text.len() <= CALLEE_CHARS && text.chars().all(plain);
-    is_short.then(|| format!("{keyword}{text}"))
 }
 
 /// `Card` in `memo(function Card() {})`, or the name of a named expression.
@@ -164,7 +198,7 @@ fn export<'t>(cx: &Context<'_, 't>, node: Node<'t>) -> Option<Definition<'t>> {
         "class" => new(Kind::Class).head_to(body_start(value)),
         kind if is_closure(kind) => new(Kind::Function).head_to(body_start(value)).function(),
         _ => new(Kind::Constant).head_to(value.start_byte()).tail(
-            callee(cx, value)
+            cx.callee(value)
                 .map(|c| format!(" {c}(…)"))
                 .unwrap_or_default(),
         ),

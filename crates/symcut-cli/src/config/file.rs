@@ -7,7 +7,7 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
 };
-use symcut_core::read_regular_file;
+use symcut_core::{LocalRules, read_regular_file};
 
 pub(super) const REPO_FILE: &str = ".symcut.toml";
 const MAX_BYTES: u64 = 64 << 10;
@@ -33,17 +33,32 @@ pub(super) fn load(path: &Path) -> Result<ConfigFile, String> {
     let bytes = read_regular_file(path, MAX_BYTES).map_err(|e| e.to_string())?;
     let shown = path.display();
     let text = String::from_utf8(bytes).map_err(|_| format!("{shown} is not UTF-8"))?;
-    let file: ConfigFile = toml::from_str(&text).map_err(|e| format!("{shown}: {e}"))?;
-    if file
-        .limits
-        .budget
-        .is_some_and(|tokens| tokens.get() < MIN_BUDGET)
-    {
-        return Err(format!(
-            "{shown}: limits.budget must be at least {MIN_BUDGET}"
-        ));
+    parse(&text).map_err(|e| format!("{shown}: {e}"))
+}
+
+fn parse(text: &str) -> Result<ConfigFile, String> {
+    let file: ConfigFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    let budget = file.limits.budget;
+    if budget.is_some_and(|tokens| tokens.get() < MIN_BUDGET) {
+        return Err(format!("limits.budget must be at least {MIN_BUDGET}"));
     }
     Ok(file)
+}
+
+/// The patterns in a `.symcut.toml` below the root. Its limits are about the output as a whole,
+/// so they only count when symcut is started there.
+pub(super) fn local_rules(text: &str) -> Result<LocalRules, String> {
+    let file = parse(text)?;
+    let preset = file.preset.map(Preset::contents);
+    let with = |own: Vec<String>, preset: &[&str]| {
+        let preset = preset.iter().map(ToString::to_string);
+        preset.chain(own).collect()
+    };
+    let (ignore, deny) = preset.map_or((&[][..], &[][..]), |p| (p.ignore, p.deny));
+    Ok(LocalRules {
+        ignore: with(file.paths.ignore, ignore),
+        deny: with(file.paths.deny, deny),
+    })
 }
 
 /// The first user config that exists. Links are followed: dotfile managers rely on them, and

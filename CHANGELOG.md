@@ -9,9 +9,14 @@ First release.
 
 - `outline`, `slice` and `refs` for Swift, TypeScript, TSX, JavaScript, Rust, Python and Go with
   tree-sitter, and for C, C++, Java, Kotlin, Blood and shell with a line scanner
-- `--budget` fits an outline into a number of tokens
+- Outlines show attributes, decorators, fields and enum cases, but no values. `slice` includes the
+  comment above a definition
+- `--budget` fits an outline into a number of tokens, and says how many files and definitions it left out
 - `--json` output with a published schema, version 1
-- Layered TOML configuration and six presets
+- Suggestions with line ranges when `slice` does not find a name
+- Layered TOML configuration and six presets. A `.symcut.toml` counts for its directory wherever symcut is
+  started
 - A built-in list of secret files that cannot be switched off, and `--root` confinement
+- Bounded work on hostile input: a file made to hang the parser takes milliseconds
 - `agent-guide` prints instructions for coding agents
 - `symcut-core`, the same as a library

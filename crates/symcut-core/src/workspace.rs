@@ -3,14 +3,16 @@
 use crate::{
     Error, Language, Policy, Result,
     policy::{
-        Place,
-        denylist::{is_always_denied, is_denied_unless_source},
+        Local, Place,
+        denylist::{is_always_denied_in, is_denied_unless_source},
     },
     reader, text,
 };
 use std::{
+    borrow::Cow,
     fs,
     path::{Component, Path, PathBuf, absolute},
+    sync::Arc,
 };
 
 /// A directory to answer questions about, and the policy for reading below it.
@@ -21,10 +23,10 @@ use std::{
 /// # std::fs::write(dir.path().join("lib.rs"), "pub fn hello() {}\n")?;
 ///
 /// let workspace = Workspace::open(Some(dir.path()), Policy::default())?;
-/// let slice = workspace.slice("lib.rs", "hello", 0)?;
+/// let slice = workspace.slice("lib.rs", "hello", None, 0)?;
 /// assert_eq!(slice.matches[0].code, "pub fn hello() {}");
 ///
-/// let refused = workspace.slice("../elsewhere.rs", "hello", 0).unwrap_err();
+/// let refused = workspace.slice("../elsewhere.rs", "hello", None, 0).unwrap_err();
 /// assert_eq!(refused.code(), "OUTSIDE_ROOT");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -107,52 +109,112 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// [`Error::SecretDenied`], [`Error::PolicyDenied`], [`Error::OutsideRoot`] or
-    /// [`Error::NotFound`].
+    /// [`Error::SecretDenied`], [`Error::PolicyDenied`], [`Error::OutsideRoot`],
+    /// [`Error::InvalidRules`] or [`Error::NotFound`].
     pub fn resolve(&self, input: impl AsRef<Path>) -> Result<Target> {
         let input = input.as_ref();
         let shown = text::squeeze(&input.to_string_lossy());
         let joined = self.written.join(input);
         let written = normalize(&joined);
         refuse_always_denied(&written, &shown)?;
-
+        let is_outside = |path: &Path| self.confined && !path.starts_with(&self.real);
         let found = fs::canonicalize(&joined);
+        if is_outside(&written) && !written.starts_with(&self.written) {
+            // Before any other answer, so that all paths out there look the same. An alias of the
+            // workspace, such as `/tmp` for `/private/tmp`, is not outside.
+            let place = found
+                .as_ref()
+                .map_or_else(|_| would_be(&joined), Clone::clone);
+            if is_outside(&place) {
+                return Err(Error::OutsideRoot { path: shown });
+            }
+        }
         let is_dir = found.as_ref().is_ok_and(|p| p.is_dir());
         if input.is_relative() && !is_dir {
             // Every name the caller typed counts, also one that `..` shares with the workspace.
             refuse_unless_source(input, &shown)?;
         }
         // Symlinks above the workspace must not hide it from patterns with a base.
-        let mapped = written
-            .strip_prefix(&self.written)
-            .map(|below| self.real.join(below));
-        self.screen(&mapped.unwrap_or_else(|_| written.clone()), is_dir, &shown)?;
-
-        let outside = |path: &Path| {
-            self.confined && !path.starts_with(&self.real) && !path.starts_with(&self.written)
+        let mapped = match written.strip_prefix(&self.written) {
+            Ok(below) => self.real.join(below),
+            Err(_) => written,
         };
+        self.screen(&mapped, is_dir, &shown)?;
+
+        let exists = found.is_ok();
         let path = match found {
             Ok(path) => path,
-            Err(_) if outside(&written) => return Err(Error::OutsideRoot { path: shown }),
-            Err(_) => return Err(Error::NotFound { path: shown }),
+            // Where a broken link leads is not known, and not worth telling.
+            Err(_) if self.confined && joined.is_symlink() => {
+                return Err(Error::OutsideRoot { path: shown });
+            }
+            Err(_) => would_be(&joined),
         };
         refuse_always_denied(&path, &shown)?;
-        if self.confined && !path.starts_with(&self.real) {
+        if is_outside(&path) {
             return Err(Error::OutsideRoot { path: shown });
         }
-        self.screen(&path, is_dir, &shown)?;
+        if path != mapped {
+            self.screen(&path, is_dir, &shown)?;
+        }
+        let relative = self.below(&path);
+        self.refuse_locally_denied(&path, &relative, is_dir, &shown)?;
+        if !exists {
+            return Err(Error::NotFound { path: shown });
+        }
+        Ok(Target {
+            shown: self.shown(&path),
+            relative,
+            path,
+            is_dir,
+        })
+    }
 
-        let shown = match path.strip_prefix(&self.real) {
+    /// How a path without symlinks is displayed: relative to the workspace when inside it.
+    pub(crate) fn shown(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.real) {
             Ok(inside) if inside.as_os_str().is_empty() => ".".into(),
             Ok(inside) => text::squeeze(&inside.to_string_lossy()),
             Err(_) => text::squeeze(&path.to_string_lossy()),
-        };
-        Ok(Target {
-            relative: self.below(&path),
-            path,
-            shown,
+        }
+    }
+
+    /// The rules of the directories between the workspace and `path`, outermost first. The
+    /// workspace directory and `path` itself are not among them.
+    pub(crate) fn rules_above(&self, path: &Path, relative: &Path) -> Result<Vec<Arc<Local>>> {
+        if self.policy.local_file().is_none() {
+            return Ok(Vec::new());
+        }
+        let between = relative.components().count().saturating_sub(1);
+        let mut rules = Vec::new();
+        for dir in path.ancestors().skip(1).take(between) {
+            rules.extend(self.policy.rules_of(dir, &self.shown(dir))?);
+        }
+        rules.reverse();
+        Ok(rules)
+    }
+
+    fn refuse_locally_denied(
+        &self,
+        path: &Path,
+        relative: &Path,
+        is_dir: bool,
+        shown: &str,
+    ) -> Result<()> {
+        let place = Place {
+            absolute: path,
+            relative,
             is_dir,
-        })
+        };
+        for rules in self.rules_above(path, relative)? {
+            if let Some(pattern) = rules.denying_pattern(place) {
+                return Err(Error::PolicyDenied {
+                    path: shown.to_owned(),
+                    pattern: pattern.to_owned(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The workspace directory itself.
@@ -220,10 +282,14 @@ pub(crate) fn is_source(path: &Path) -> bool {
 }
 
 fn refuse_always_denied(path: &Path, shown: &str) -> Result<()> {
-    if names(path).any(|n| is_always_denied(&n)) {
-        return Err(Error::SecretDenied {
-            path: shown.to_owned(),
-        });
+    let mut directory = Cow::Borrowed("");
+    for name in names(path) {
+        if is_always_denied_in(&directory, &name) {
+            return Err(Error::SecretDenied {
+                path: shown.to_owned(),
+            });
+        }
+        directory = name;
     }
     Ok(())
 }
@@ -237,11 +303,22 @@ fn refuse_unless_source(path: &Path, shown: &str) -> Result<()> {
     Ok(())
 }
 
-fn names(path: &Path) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
+fn names(path: &Path) -> impl Iterator<Item = Cow<'_, str>> {
     path.components().filter_map(|c| match c {
         Component::Normal(name) => Some(name.to_string_lossy()),
         _ => None,
     })
+}
+
+/// Where a path that does not exist would be: its closest existing parent without symlinks, and
+/// the rest by name.
+fn would_be(path: &Path) -> PathBuf {
+    let mut parents = path.ancestors().skip(1);
+    let place = parents.find_map(|parent| {
+        let real = fs::canonicalize(parent).ok()?;
+        Some(real.join(path.strip_prefix(parent).ok()?))
+    });
+    normalize(place.as_deref().unwrap_or(path))
 }
 
 /// Resolves `.` and `..` without looking at the disk.

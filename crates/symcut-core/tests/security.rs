@@ -10,7 +10,7 @@ use std::{
     os::unix::fs::symlink,
     path::{Path, PathBuf},
 };
-use symcut_core::{Policy, Workspace};
+use symcut_core::{LocalRules, Policy, Workspace};
 use tempfile::TempDir;
 
 const LEAK: &str = "fn hunter2() {}\n";
@@ -44,7 +44,7 @@ impl Project {
 /// The error code of a slice, or `OK`.
 fn slice(workspace: &Workspace, path: impl AsRef<Path>) -> &'static str {
     workspace
-        .slice(path, "hunter2", 0)
+        .slice(path, "hunter2", None, 0)
         .map_or_else(|e| e.code(), |_| "OK")
 }
 
@@ -88,6 +88,21 @@ fn tier_one_is_refused_for_every_extension_and_letter_case() {
         ".git/a.rs",
         ".codex/a.rs",
         ".kube/a.rs",
+        ".claude/a.rs",
+        ".claude.json",
+        ".claude.json.backup",
+        ".pgpass",
+        ".my.cnf",
+        "_netrc",
+        ".vault-token",
+        ".s3cfg",
+        ".boto",
+        ".dockercfg",
+        "terraform.tfstate",
+        "terraform.tfstate.backup",
+        "prod.tfvars",
+        "prod.auto.tfvars.json",
+        "gh/hosts.yml",
         ".docker/a.rs",
         "Library/Keychains/a.rs",
         "deep/down/.SSH/a.rs",
@@ -124,7 +139,6 @@ fn tier_two_spares_source_code_only() {
         "deploy-secret.sh",
         "secret.zsh",
         "secret.bash",
-        "secret.tfvars",
         "credentials",
         "secrets/config.yaml",
         "secrets/deploy.sh",
@@ -207,6 +221,11 @@ fn nothing_outside_the_root_is_reachable() {
         ("dir", "OUTSIDE_ROOT"),
         ("env.rs", "SECRET_DENIED"),
         ("/etc/hosts", "OUTSIDE_ROOT"),
+        ("/etc/no-such-file", "OUTSIDE_ROOT"),
+        // Existing or not, and whatever the name says about secrets.
+        ("../db-secrets.yaml", "OUTSIDE_ROOT"),
+        ("../no-secrets.yaml", "OUTSIDE_ROOT"),
+        ("dir/missing.rs", "OUTSIDE_ROOT"),
     ] {
         assert_eq!(slice(&workspace, path), code, "{path}");
     }
@@ -217,7 +236,38 @@ fn nothing_outside_the_root_is_reachable() {
         "links are not followed: {:?}",
         walked.files
     );
-    assert_eq!(walked.skipped.symlinks, 4);
+    assert_eq!(walked.skipped.symlinks, 5, "a link to a directory counts");
+}
+
+#[test]
+fn another_name_for_the_root_is_not_outside() {
+    let project = Project::new(&["in/a.rs", "b.rs"]);
+    symlink(project.path("in"), project.path("alias")).unwrap();
+    let workspace = project.open("in");
+    for (path, code) in [
+        ("alias/a.rs", "OK"),
+        ("alias/missing.rs", "NOT_FOUND"),
+        ("b.rs", "OUTSIDE_ROOT"),
+        ("missing.rs", "OUTSIDE_ROOT"),
+    ] {
+        assert_eq!(slice(&workspace, project.path(path)), code, "{path}");
+    }
+}
+
+#[test]
+fn every_link_in_a_walk_is_counted() {
+    let project = Project::new(&["real/a.rs", "in/b.rs", "in/.gitignore", "in/.env"]);
+    project.write("in/.gitignore", "ignored\n");
+    // A directory without an extension, a file that is not source code, and a broken link.
+    symlink(project.path("real"), project.path("in/vendor-src")).unwrap();
+    symlink(project.path("real/a.rs"), project.path("in/README.md")).unwrap();
+    symlink(project.path("gone"), project.path("in/broken")).unwrap();
+    // Not counted: ignored, and hidden.
+    symlink(project.path("real"), project.path("in/ignored")).unwrap();
+    symlink(project.path("real"), project.path("in/.cache")).unwrap();
+    let walked = project.open("in").outline(&["."], &[]);
+    assert_eq!((walked.files.len(), walked.skipped.symlinks), (1, 3));
+    assert_eq!(walked.skipped.denied, 1);
 }
 
 #[test]
@@ -254,6 +304,60 @@ fn patterns_with_a_base_hold_below_a_narrower_root() {
     assert_eq!(slice(&workspace, "b.rs"), "OK");
     assert_eq!(slice(&workspace, "keys/a.rs"), "POLICY_DENIED");
     assert_eq!(slice(&workspace, "keys/missing.rs"), "POLICY_DENIED");
+}
+
+/// One pattern per line, and `?` stands for a file that cannot be understood.
+fn deny_file(text: &str) -> Result<LocalRules, String> {
+    if text.contains('?') {
+        return Err("what?".to_owned());
+    }
+    Ok(LocalRules {
+        deny: text.lines().map(str::to_owned).collect(),
+        ..LocalRules::default()
+    })
+}
+
+#[test]
+fn a_directory_brings_its_own_rules() {
+    let project = Project::new(&["sub/private.rs", "sub/deep/private.rs", "private.rs"]);
+    project.write("sub/.deny", "private.rs\n");
+    project.write("sub/deep/open.rs", LEAK);
+    let policy = Policy::default().local_rules(".deny", deny_file);
+    let workspace = project.open(".").with_policy(policy);
+    for (path, code) in [
+        ("private.rs", "OK"),
+        ("sub/private.rs", "POLICY_DENIED"),
+        ("sub/deep/private.rs", "POLICY_DENIED"),
+        ("sub/deep/../private.rs", "POLICY_DENIED"),
+        ("sub/deep/open.rs", "OK"),
+        ("sub/deep/missing.rs", "NOT_FOUND"),
+    ] {
+        assert_eq!(slice(&workspace, path), code, "{path}");
+    }
+    for (start, files, denied) in [(".", 2, 2), ("sub", 1, 2), ("sub/deep", 1, 1)] {
+        let walked = workspace.outline(&[start], &[]);
+        assert!(walked.errors.is_empty(), "{start}: {:?}", walked.errors);
+        let found = (walked.files.len(), walked.skipped.denied);
+        assert_eq!(found, (files, denied), "{start}");
+    }
+    assert_eq!(workspace.refs("hunter2", &[]).unwrap().total(), 2);
+}
+
+#[test]
+fn rules_that_cannot_be_read_are_not_skipped() {
+    let project = Project::new(&["bad/a.rs", "linked/a.rs", "a.rs"]);
+    project.write("bad/.deny", "?");
+    symlink("/dev/zero", project.path("linked/.deny")).unwrap();
+    let policy = Policy::default().local_rules(".deny", deny_file);
+    let workspace = project.open(".").with_policy(policy);
+    for path in ["bad/a.rs", "linked/a.rs"] {
+        assert_eq!(slice(&workspace, path), "INVALID_CONFIG", "{path}");
+    }
+    assert_eq!(slice(&workspace, "a.rs"), "OK");
+    let walked = workspace.outline(&["."], &[]);
+    assert_eq!(walked.errors[0].code(), "INVALID_CONFIG");
+    let refs = workspace.refs("hunter2", &[]).unwrap_err();
+    assert_eq!(refs.code(), "INVALID_CONFIG");
 }
 
 #[test]

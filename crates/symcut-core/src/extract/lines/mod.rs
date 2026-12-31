@@ -3,20 +3,30 @@
 //! Comments and literals are masked first, so nothing inside them looks like a definition, and
 //! function bodies are skipped, so statements never do either.
 
+mod c_family;
 mod head;
 mod mask;
 mod words;
 
-use super::MAX_NESTING;
-use crate::{Language, LineSpan, Symbol, SymbolKind as Kind, text};
-use std::{collections::HashSet, ops::Range};
-use words::{
-    STATEMENTS, after_generics, c_type_name, first_word, function_name, is_word, keywords,
-    last_word, split_function_name,
+use super::{
+    MAX_NESTING, attrs,
+    leading::{documents, starts_a_line},
 };
+use crate::{Language, LineSpan, Symbol, SymbolKind as Kind, text};
+use c_family::hide_forward_declarations;
+use std::{cell::Cell, ops::Range, time::Instant};
+use words::{after_generics, c_type_name, first_word, function_name, is_word, keywords, last_word};
 
-/// Symbols in source order, and whether some braces did not match.
-pub(super) fn scan(language: Language, source: &str) -> (Vec<Symbol>, bool) {
+/// Steps allowed for each byte of source. Real code takes fewer than ten. Text that looks like
+/// the start of a declaration on every line, and never ends one, would take one per byte *and*
+/// line. Unlike the deadline, this stops at the same place on every machine.
+const STEPS_PER_BYTE: usize = 16;
+/// Steps allowed for any source, however short.
+const MIN_STEPS: usize = 1 << 16;
+
+/// Symbols in source order, and whether some may be missing: because braces do not match, or
+/// because the text took too much work.
+pub(super) fn scan(language: Language, source: &str, deadline: Instant) -> (Vec<Symbol>, bool) {
     let masked = mask::mask(language, source);
     let line_starts = memchr::memchr_iter(b'\n', source.as_bytes()).map(|i| i + 1);
     let mut scanner = Scanner {
@@ -27,6 +37,10 @@ pub(super) fn scan(language: Language, source: &str) -> (Vec<Symbol>, bool) {
         pairs: head::brace_pairs(&masked.text),
         line_starts: std::iter::once(0).chain(line_starts).collect(),
         unbalanced: false,
+        steps: Cell::new(0),
+        max_steps: source.len().saturating_mul(STEPS_PER_BYTE).max(MIN_STEPS),
+        deadline,
+        gave_up: false,
     };
     let macros = masked
         .directives
@@ -41,7 +55,7 @@ pub(super) fn scan(language: Language, source: &str) -> (Vec<Symbol>, bool) {
     };
     symbols.extend(scanner.block(file));
     symbols.sort_by_key(|s| s.span.start);
-    (symbols, scanner.unbalanced)
+    (symbols, scanner.unbalanced || scanner.gave_up)
 }
 
 struct Scanner<'a> {
@@ -54,6 +68,12 @@ struct Scanner<'a> {
     line_starts: Vec<usize>,
     /// Some brace has no partner, so a definition may end too late.
     unbalanced: bool,
+    /// Bytes looked at so far, counting those that were looked at again.
+    steps: Cell<usize>,
+    max_steps: usize,
+    deadline: Instant,
+    /// The rest was not scanned.
+    gave_up: bool,
 }
 
 /// The text to look at, and the type or namespace around it.
@@ -83,20 +103,37 @@ impl Scanner<'_> {
         let mut found: Vec<Found> = Vec::new();
         let mut at = site.start;
         while let Some(start) = self.next_text(at, site.limit) {
+            if self.is_exhausted() {
+                self.gave_up = true;
+                break;
+            }
             let here = Site { start, ..site };
             if let Some(inside) = self.transparent_block(here) {
                 at = inside;
-            } else if let Some(next) = self.declaration(here) {
+                continue;
+            }
+            let head = self.after_annotations(start, site.limit);
+            let head = self.after_modifiers(head, site.limit);
+            if let Some(next) = self.declaration(here, head) {
                 at = next.end.max(start + 1);
                 found.push(next);
             } else {
-                at = self.statement_end(start, site.limit).max(start + 1);
+                // Not from `start`: that would read a long row of annotations again and again.
+                at = self.statement_end(head, site.limit).max(start + 1);
             }
         }
         if self.language == Language::C {
             hide_forward_declarations(&mut found);
         }
         found.into_iter().map(|f| f.symbol).collect()
+    }
+
+    fn step(&self, bytes: usize) {
+        self.steps.set(self.steps.get().saturating_add(bytes));
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.steps.get() > self.max_steps || Instant::now() > self.deadline
     }
 
     /// The next byte that could start a declaration.
@@ -106,24 +143,8 @@ impl Scanner<'_> {
         rest.find(|c| !skip(c)).map(|i| from + i)
     }
 
-    /// The inside of `extern "C" {` or an unnamed namespace, which add no level of their own.
-    fn transparent_block(&self, site: Site<'_>) -> Option<usize> {
-        if self.language != Language::Cpp && self.language != Language::C {
-            return None;
-        }
-        let rest = self.masked.get(site.start..site.limit)?;
-        let head = ["extern", "namespace", "inline namespace"].iter();
-        let after = head
-            .filter_map(|word| rest.strip_prefix(word))
-            .map(str::trim_start);
-        after
-            .filter(|a| a.starts_with('{'))
-            .map(|a| site.limit - a.len() + 1)
-            .next()
-    }
-
-    fn declaration(&mut self, site: Site<'_>) -> Option<Found> {
-        let at = self.after_modifiers(self.after_annotations(site.start, site.limit), site.limit);
+    /// `at` is where the declaration goes on after annotations and modifiers.
+    fn declaration(&mut self, site: Site<'_>, at: usize) -> Option<Found> {
         let word = self.word_at(at);
         let is_c = matches!(self.language, Language::C | Language::Cpp);
         if is_c && word == "typedef" {
@@ -188,44 +209,7 @@ impl Scanner<'_> {
         };
         let mut symbol = self.symbol(kind, name, site.start, after, &head);
         symbol.children = children;
-        symbol.detail = kind == Kind::Property && site.parent.is_some();
-        Some(Found {
-            symbol,
-            end: head.end,
-            has_body: head.body.is_some(),
-        })
-    }
-
-    /// `static int parse(char *s) {` and `Shape::area() const {`
-    fn function(&mut self, site: Site<'_>, at: usize) -> Option<Found> {
-        let paren = self.parameters_at(at, site.limit)?;
-        let before = self.masked.get(at..paren)?.trim_end();
-        let (result, qualified) = split_function_name(before)?;
-        let (receiver, name) = match qualified.trim_start_matches(':').rsplit_once("::") {
-            Some((receiver, name)) => (receiver.split('<').next().map(last_word), name),
-            None => (None, qualified),
-        };
-        let is_name = name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '~'));
-        if !is_name || STATEMENTS.contains(&name) || STATEMENTS.contains(&first_word(result)) {
-            return None;
-        }
-        let is_constructor = receiver.is_some()
-            || site
-                .parent
-                .is_some_and(|(_, parent)| name.trim_start_matches('~') == parent);
-        if result.trim().is_empty() && !is_constructor {
-            // A macro call such as `MODULE_LICENSE("GPL");`
-            return None;
-        }
-        let head = self.head(paren, site.limit, true);
-        let is_method = site.in_type() || receiver.is_some();
-        let kind = if is_method {
-            Kind::Method
-        } else {
-            Kind::Function
-        };
-        let mut symbol = self.symbol(kind, name.to_owned(), site.start, at + result.len(), &head);
-        symbol.receiver = receiver.map(str::to_owned);
+        symbol.stored = kind == Kind::Property;
         Some(Found {
             symbol,
             end: head.end,
@@ -235,7 +219,8 @@ impl Scanner<'_> {
 
     /// `deploy-all() {`
     fn shell_function(&mut self, site: Site<'_>, at: usize) -> Option<Found> {
-        let (name, rest) = self.masked.get(at..site.limit)?.split_once('(')?;
+        let line = self.masked.get(at..site.limit)?.lines().next()?;
+        let (name, rest) = line.split_once('(')?;
         let name = name.trim_end();
         if name.is_empty() || name.contains(|c: char| c.is_whitespace() || "=$|&;<>{}".contains(c))
         {
@@ -250,93 +235,6 @@ impl Scanner<'_> {
             symbol,
             end: head.end,
             has_body: true,
-        })
-    }
-
-    /// `typedef struct tag { … } name;` and `typedef int name;`
-    fn typedef(&mut self, site: Site<'_>, after: usize) -> Option<Found> {
-        let head = self.head(after, site.limit, false);
-        let words = self.masked.get(after..head.signature_end)?;
-        let kind = match first_word(words) {
-            "struct" => Kind::Struct,
-            "union" => Kind::Union,
-            "enum" => Kind::Enum,
-            _ => Kind::Type,
-        };
-        if head.body.is_none() {
-            // `typedef int (*callback)(void);`
-            let pointer = words.split_once("(*").map(|(_, rest)| first_word(rest));
-            let plain = words.split('[').next().map(last_word);
-            let name = pointer.or(plain).filter(|n| !n.is_empty())?.to_owned();
-            let symbol = self.symbol(Kind::Type, name, site.start, after, &head);
-            return Some(Found {
-                symbol,
-                end: head.end,
-                has_body: false,
-            });
-        }
-        let end = self.statement_end(head.end, site.limit);
-        let name =
-            last_word(self.masked.get(head.end..end)?.trim_end_matches([';', ' '])).to_owned();
-        let tag = words
-            .split_whitespace()
-            .nth(1)
-            .unwrap_or_default()
-            .to_owned();
-        let mut symbol = self.symbol(kind, name, site.start, after, &head);
-        symbol.signature = format!("{} {}", symbol.signature, symbol.name);
-        symbol.span.end = self.line_of(end.saturating_sub(1));
-        symbol.name_line = symbol.span.end;
-        symbol.aliases = if tag.is_empty() || tag == symbol.name {
-            Vec::new()
-        } else {
-            vec![tag]
-        };
-        Some(Found {
-            symbol,
-            end,
-            has_body: true,
-        })
-    }
-
-    /// `#define SQUARE(x) …`. Plain constants are detail, include guards are left out.
-    fn macro_at(&self, at: usize) -> Option<Symbol> {
-        let line = self.source.get(at..)?.lines().next()?;
-        let definition = line
-            .strip_prefix('#')?
-            .trim_start()
-            .strip_prefix("define ")?
-            .trim_start();
-        let name = first_word(definition);
-        let after = definition.get(name.len()..)?;
-        if name.is_empty() || after.trim().is_empty() {
-            return None;
-        }
-        let parameters = after
-            .split_inclusive(')')
-            .next()
-            .filter(|p| p.starts_with('('));
-        let start = self.line_of(at);
-        let rest = self.source.get(at..)?.lines();
-        let continued = rest.take_while(|l| l.trim_end().ends_with('\\')).count();
-        Some(Symbol {
-            kind: if parameters.is_some() {
-                Kind::Macro
-            } else {
-                Kind::Constant
-            },
-            name: name.to_owned(),
-            aliases: Vec::new(),
-            receiver: None,
-            signature: text::signature(&format!("#define {name}{}", parameters.unwrap_or(""))),
-            span: LineSpan {
-                start,
-                end: (start + continued).min(self.line_starts.len()),
-            },
-            name_line: start,
-            detail: parameters.is_none(),
-            folded: false,
-            children: Vec::new(),
         })
     }
 
@@ -358,17 +256,39 @@ impl Scanner<'_> {
             kind,
             aliases: Vec::new(),
             receiver: None,
+            attrs: attrs::compact(self.language, self.annotations(start..from)),
             signature: text::signature(&self.without_comments(from..head.signature_end)),
             span: LineSpan {
                 start: self.line_of(start),
                 end: self.line_of(last),
             },
+            doc_line: self.docs_above(start),
             name_line: self.line_of(name_from + name_at.unwrap_or(0)),
             name,
             detail: false,
+            stored: false,
             folded: false,
             children: Vec::new(),
         }
+    }
+
+    /// The line where the comment right above a declaration starts.
+    fn docs_above(&self, start: usize) -> Option<usize> {
+        let mut line = self.line_of(start);
+        let mut docs = None;
+        let above = self.comments.partition_point(|c| c.end <= start);
+        for comment in self.comments.get(..above)?.iter().rev() {
+            let touches = self.line_of(comment.end.saturating_sub(1)) + 1 == line;
+            if !touches || !starts_a_line(self.source, comment.start) {
+                break;
+            }
+            line = self.line_of(comment.start);
+            let text = self.source.get(comment.clone()).unwrap_or_default();
+            if documents(self.language, text) {
+                docs = Some(line);
+            }
+        }
+        docs
     }
 
     fn without_comments(&self, range: Range<usize>) -> String {
@@ -391,18 +311,5 @@ impl Scanner<'_> {
 
     fn line_of(&self, at: usize) -> usize {
         self.line_starts.partition_point(|start| *start <= at)
-    }
-}
-
-/// A function that is declared and later defined in the same file is outlined once.
-fn hide_forward_declarations(found: &mut [Found]) {
-    let defined = found
-        .iter()
-        .filter(|f| f.has_body)
-        .map(|f| f.symbol.name.clone());
-    let defined: HashSet<String> = defined.collect();
-    for forward in found.iter_mut().filter(|f| !f.has_body) {
-        let is_function = forward.symbol.kind == Kind::Function;
-        forward.symbol.detail |= is_function && defined.contains(&forward.symbol.name);
     }
 }

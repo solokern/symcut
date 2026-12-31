@@ -15,11 +15,25 @@ Install one of these ways:
 
 Use:
 
-- `symcut outline <path...>`: signatures and line ranges. Add `--budget 2000` for large directories
-- `symcut slice <file> <symbol>`: the source of one definition, such as `Store.open`
-- `symcut refs <symbol> --root <dir>`: uses of a name, with the definition around each
+- `symcut outline <path...>`: signatures, attributes, fields and line ranges. For large directories add
+  `--budget 2000` (tokens), `--depth 1` (levels) or `--max-lines 100`
+- `symcut slice <file> <symbol>`: the source of one definition, such as `Store.open`, with its comment.
+  `--context 5` adds lines around it
+- `symcut refs <symbol> --root <dir>`: uses of a name, with the definition around each. `--max 20` limits
+  them
+- `symcut config --show`: the settings in force and where each comes from
 - `symcut agent-guide`: instructions to paste into AGENTS.md, CLAUDE.md or .cursorrules
-- `--json` on any of these except `agent-guide` prints versioned JSON
+- `symcut --schema`: the JSON Schema of `--json` output
+
+Options:
+
+- `--root <dir>` refuses every path outside the directory
+- `--lang <lang>` narrows `outline` and `refs`, and names the language of a file without an extension for
+  `outline` and `slice`
+- `--preset <name>` applies `default`, `strict`, `ios`, `web`, `rust` or `python`
+- `--json` prints versioned JSON
+
+`--root`, `--preset` and `--json` work with every command except `agent-guide`.
 
 Languages: Swift, TypeScript, TSX, JavaScript, JSX, Rust, Python and Go with tree-sitter. C, C++, Java,
 Kotlin, Blood and shell with a line scanner.

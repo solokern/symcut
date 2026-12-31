@@ -8,7 +8,7 @@ use symcut_core::{Policy, Workspace};
 
 fn main() -> symcut_core::Result<()> {
     let workspace = Workspace::open(Some("path/to/repo".as_ref()), Policy::default())?;
-    let report = workspace.slice("src/store.rs", "Store.open", 0)?;
+    let report = workspace.slice("src/store.rs", "Store.open", None, 0)?;
     for found in &report.matches {
         println!("{}", found.code);
     }
