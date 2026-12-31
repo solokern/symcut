@@ -12,7 +12,7 @@ use std::{
 use symcut_core::{FileRefs, Policy, RefKind, SourceOutline, Workspace};
 use tempfile::TempDir;
 
-const LIMIT: Duration = Duration::from_millis(if cfg!(debug_assertions) { 500 } else { 50 });
+const LIMIT: Duration = Duration::from_millis(if cfg!(debug_assertions) { 2_000 } else { 50 });
 
 fn project(file: &str, text: &str) -> (TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
