@@ -86,6 +86,8 @@ schema version 1, fields are only added.
 - Files are spread over up to 8 threads. Each thread makes a parser once per language and reuses it.
 - There is no cache or index, so there is nothing to go stale. The [benchmarks](README.md#benchmarks)
   include process start.
+- For scale: over a Cargo registry with 20,792 source files, one run of `refs` took 1.0 s and one of
+  `outline` 7.9 s, on a 10-core Apple silicon Mac that was busy with other work.
 - The binary is about 25 MB, nearly all of it grammar tables, and the Swift grammar is the largest.
   They are mapped from disk as needed.
 

@@ -159,28 +159,28 @@ and its test fixtures.
 <!-- bench:start -->
 | Question | Command | Lines | Bytes | Tokens | Median ms | Saved |
 |---|---|--:|--:|--:|--:|--:|
-| What does this library define? | `find src -name '*.rs' -exec cat {} +` | 4,574 | 155,234 | 38,809 | 9.9 |  |
-|  | `symcut outline src` | 322 | 17,020 | 4,255 | 12.8 | **89%** |
-| The same, in 1,000 tokens | `find src -name '*.rs' -exec cat {} +` | 4,574 | 155,234 | 38,809 | 8.7 |  |
-|  | `symcut outline src --budget 1000` | 51 | 2,765 | 692 | 11.2 | **98%** |
-| What is in this Rust file? | `cat workspace.rs` | 298 | 9,696 | 2,424 | 5.0 |  |
-|  | `symcut outline workspace.rs` | 23 | 1,163 | 291 | 6.6 | **88%** |
-| How does this method work? | `cat workspace.rs` | 298 | 9,696 | 2,424 | 4.9 |  |
-|  | `symcut slice workspace.rs Workspace.resolve` | 46 | 1,954 | 489 | 6.6 | **80%** |
-| Which functions use this type? | `grep -rlw Skipped . \| xargs cat` | 911 | 30,337 | 7,585 | 9.1 |  |
-|  | `symcut refs Skipped` | 17 | 687 | 172 | 7.7 | **98%** |
-| Which lines mention this type? | `grep -rnw Skipped .` | 11 | 652 | 163 | 6.7 |  |
-|  | `symcut refs Skipped` | 17 | 687 | 172 | 7.6 | **-5%** |
-| What is in this Swift file? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 5.0 |  |
-|  | `symcut outline InventoryStore.swift` | 28 | 1,508 | 377 | 7.1 | **66%** |
-| How does this method work? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 5.1 |  |
-|  | `symcut slice InventoryStore.swift InventoryStore.reserve` | 23 | 866 | 217 | 7.3 | **80%** |
-| What is in this TypeScript file? | `cat api-client.ts` | 143 | 4,333 | 1,084 | 5.3 |  |
-|  | `symcut outline api-client.ts` | 30 | 1,710 | 428 | 6.8 | **61%** |
-| What is in this Go file? | `cat scheduler.go` | 178 | 3,533 | 884 | 4.9 |  |
-|  | `symcut outline scheduler.go` | 29 | 1,207 | 302 | 6.3 | **66%** |
-| What is in this Python file? | `cat pipeline.py` | 129 | 3,755 | 939 | 5.0 |  |
-|  | `symcut outline pipeline.py` | 24 | 1,125 | 282 | 6.4 | **70%** |
+| What does this library define? | `find src -name '*.rs' -exec cat {} +` | 4,576 | 155,300 | 38,825 | 7.7 |  |
+|  | `symcut outline src` | 323 | 17,041 | 4,261 | 10.2 | **89%** |
+| The same, in 1,000 tokens | `find src -name '*.rs' -exec cat {} +` | 4,576 | 155,300 | 38,825 | 7.9 |  |
+|  | `symcut outline src --budget 1000` | 51 | 2,746 | 687 | 10.6 | **98%** |
+| What is in this Rust file? | `cat workspace.rs` | 295 | 9,662 | 2,416 | 4.9 |  |
+|  | `symcut outline workspace.rs` | 23 | 1,163 | 291 | 6.7 | **88%** |
+| How does this method work? | `cat workspace.rs` | 295 | 9,662 | 2,416 | 5.0 |  |
+|  | `symcut slice workspace.rs Workspace.resolve` | 46 | 1,954 | 489 | 6.8 | **80%** |
+| Which functions use this type? | `grep -rlw Skipped . \| xargs cat` | 916 | 30,437 | 7,610 | 9.7 |  |
+|  | `symcut refs Skipped` | 17 | 687 | 172 | 8.0 | **98%** |
+| Which lines mention this type? | `grep -rnw Skipped .` | 11 | 652 | 163 | 7.0 |  |
+|  | `symcut refs Skipped` | 17 | 687 | 172 | 8.3 | **-5%** |
+| What is in this Swift file? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 5.5 |  |
+|  | `symcut outline InventoryStore.swift` | 28 | 1,508 | 377 | 7.8 | **66%** |
+| How does this method work? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 6.1 |  |
+|  | `symcut slice InventoryStore.swift InventoryStore.reserve` | 23 | 866 | 217 | 8.2 | **80%** |
+| What is in this TypeScript file? | `cat api-client.ts` | 143 | 4,333 | 1,084 | 8.6 |  |
+|  | `symcut outline api-client.ts` | 30 | 1,710 | 428 | 11.2 | **61%** |
+| What is in this Go file? | `cat scheduler.go` | 178 | 3,533 | 884 | 5.4 |  |
+|  | `symcut outline scheduler.go` | 29 | 1,207 | 302 | 6.6 | **66%** |
+| What is in this Python file? | `cat pipeline.py` | 129 | 3,755 | 939 | 5.3 |  |
+|  | `symcut outline pipeline.py` | 24 | 1,125 | 282 | 6.8 | **70%** |
 
 symcut 0.1.0 on Darwin arm64. Tokens are bytes ÷ 4. Times are medians of 31 runs and include starting the process.
 <!-- bench:end -->
