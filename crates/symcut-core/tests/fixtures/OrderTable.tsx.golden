@@ -1,0 +1,19 @@
+tsx, 88 lines, partial: false
+3 type SortKey @3 | type SortKey = "placedAt" | "total"
+5-10 interface Order @5 | export interface Order
+  6 ~field id @6 | id: string
+  7 ~field customer @7 | customer: string
+  8 ~field placedAt @8 | placedAt: string
+  9 ~field total @9 | total: number
+12-15 interface OrderTableProps @12 | interface OrderTableProps
+  13 ~field orders @13 | orders: Order[]
+  14 method onOpen @14 | onOpen(id: string): void
+17 constant currency @17 | const currency = new Intl.NumberFormat(…)
+19-41 function useSortedOrders @19 | export function useSortedOrders(orders: Order[], initial: SortKey = "placedAt")
+43-52 constant OrderRow (OrderRow) @43 | const OrderRow = memo(…)
+  43 ~field order @43 | order: Order
+  43 ~method onOpen @43 | onOpen(id: string): void
+  44 ~function handleClick @44 | const handleClick = ()
+54-58 component EmptyState @54 | export const EmptyState = ({ message }: { message: string })
+  54 ~field message @54 | message: string
+60-88 component OrderTable @60 | export default function OrderTable({ orders, onOpen }: OrderTableProps)

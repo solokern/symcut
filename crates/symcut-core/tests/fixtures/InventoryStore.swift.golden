@@ -1,0 +1,41 @@
+swift, 155 lines, partial: false
+5-20 struct InventoryItem @5 | public struct InventoryItem: Identifiable, Codable, Hashable
+  6 ~property id @6 | public let id: UUID
+  7 ~property sku @7 | public var sku: String
+  8 ~property quantity @8 | public var quantity: Int
+  9 ~property reserved @9 | var reserved: Int
+  11-13 property available @11 | public var available: Int
+  15-19 method init @15 | public init(id: UUID = UUID(), sku: String, quantity: Int)
+22-33 enum InventoryError @22 | public enum InventoryError: Error, Equatable
+  23 ~field unknownSKU @23 | case unknownSKU(String)
+  24 ~field insufficientStock @24 | case insufficientStock(requested: Int, available: Int)
+  25 ~field offline (timedOut) @25 | case offline, timedOut
+  27-32 property isRetryable @27 | var isRetryable: Bool
+35-42 protocol InventoryPersisting @35 | public protocol InventoryPersisting: Sendable
+  36 type Snapshot @36 | associatedtype Snapshot: Codable
+  38 property lastSync @38 | var lastSync: Date? { get }
+  40 method load @40 | func load() async throws -> Snapshot
+  41 method save @41 | func save(_ snapshot: Snapshot) async throws
+44-131 class InventoryStore @45 | public final class InventoryStore<Persistence: InventoryPersisting>: ObservableObject where Persistence.Snapshot == [InventoryItem]
+  47 type Observer @47 | public typealias Observer = (InventoryItem) -> Void
+  49 ~property items @49 | public private(set) var items: [InventoryItem]
+  50 ~property isLoading @50 | private(set) var isLoading
+  52 ~property persistence @52 | private let persistence: Persistence
+  53 ~property observers @53 | private var observers: [UUID: Observer]
+  54 ~property saveTask @54 | private var saveTask: Task<Void, Never>?
+  56-58 property preview @56 | public static var preview: InventoryStore?
+  60-62 method init @60 | public init(persistence: Persistence)
+  64-66 method deinit @64 | deinit
+  68-80 method refresh @68 | public func refresh() async throws
+  82-103 method reserve @83 | public func reserve(_ count: Int, of sku: String, allowPartial: Bool = false) throws -> Int
+    91-93 ~method clamp @91 | func clamp(_ value: Int, to limit: Int) -> Int
+  105-110 method release @105 | public func release(_ count: Int, of sku: String)
+  112-114 method subscript @112 | public subscript(sku: String) -> InventoryItem?
+  116-124 method scheduleSave @116 | private func scheduleSave()
+  126-130 method notify @126 | private func notify(_ item: InventoryItem)
+133-143 extension InventoryStore @133 | extension InventoryStore
+  134-138 method observe @134 | public func observe(_ observer: @escaping Observer) -> () -> Void
+  140-142 property totalAvailable @140 | public var totalAvailable: Int
+145-149 extension Array @145 | extension Array where Element == InventoryItem
+  146-148 method lowStock @146 | func lowStock(threshold: Int = 5) -> [InventoryItem]
+151-155 function makeSKU @151 | public func makeSKU(category: String, serial: Int) -> String

@@ -1,0 +1,9 @@
+c, 85 lines, partial: false
+6-10 macro CHECK @6 | #define CHECK(condition)
+15 ~function wrap @15 | static size_t wrap(const ring_buffer_t *buffer, size_t index)
+18-34 function ring_buffer_new @18 | ring_buffer_t *ring_buffer_new(size_t capacity)
+36-43 function ring_buffer_free @36 | void ring_buffer_free(ring_buffer_t *buffer)
+45-48 function wrap @45 | static size_t wrap(const ring_buffer_t *buffer, size_t index)
+50-68 function ring_buffer_write @50 | ring_status_t ring_buffer_write(ring_buffer_t *buffer, const uint8_t *bytes, size_t length)
+70-80 function ring_buffer_read @70 | size_t ring_buffer_read(ring_buffer_t *buffer, uint8_t *out, size_t length)
+82-85 function ring_status_name @82 | const char *ring_status_name(ring_status_t status)

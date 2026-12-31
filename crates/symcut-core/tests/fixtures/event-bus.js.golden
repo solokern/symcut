@@ -1,0 +1,19 @@
+javascript, 82 lines, partial: false
+4 ~constant EventEmitter @4 | const EventEmitter = require(…)
+6 constant MAX_LISTENERS @6 | const MAX_LISTENERS
+8-41 class EventBus @8 | class EventBus extends EventEmitter
+  9 ~field #history @9 | #history
+  10 ~field shared @10 | static shared
+  12-16 method constructor @12 | constructor({ historySize = 100 } = {})
+  18-20 method size @18 | get size()
+  22-30 method publish @22 | publish(topic, payload)
+  32-36 method replay @32 | async *replay(topic)
+  38-40 method onFailure @38 | onFailure = (error)
+43-53 function debounce @43 | function debounce(fn, wait)
+  45-48 ~function run @45 | function run(...args)
+55-65 function once @55 | const once = (fn)
+67-72 constant handlers @67 | const handlers
+  68 ~method created @68 | created: (event)
+  69-71 ~method removed @69 | removed(event)
+74-76 function clear @74 | EventBus.prototype.clear = function clear()
+78-80 function createBus @78 | exports.createBus = function (options)

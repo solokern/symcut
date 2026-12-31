@@ -1,0 +1,234 @@
+//! The security floor: names that are refused whatever the configuration says.
+//!
+//! There is no way to remove a rule at run time. Configuration can only add patterns of its
+//! own through [`Policy::deny`](crate::Policy::deny).
+
+use std::{borrow::Cow, fmt};
+
+/// A pattern for one component of a path. Written in lowercase, matched in any letter case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Rule {
+    /// The whole name.
+    Exact(&'static str),
+    /// `name*`
+    Prefix(&'static str),
+    /// `*name`
+    Suffix(&'static str),
+    /// `start*end`
+    Between(&'static str, &'static str),
+    /// `*word*`
+    Contains(&'static str),
+}
+
+impl Rule {
+    fn matches(self, folded: &str) -> bool {
+        match self {
+            Self::Exact(name) => folded == name,
+            Self::Prefix(start) => folded.starts_with(start),
+            Self::Suffix(end) => folded.ends_with(end),
+            Self::Between(start, end) => folded
+                .strip_prefix(start)
+                .is_some_and(|rest| rest.ends_with(end)),
+            Self::Contains(word) => folded.contains(word),
+        }
+    }
+}
+
+/// The rule as a glob, for documentation and `symcut config --show`.
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exact(name) => f.write_str(name),
+            Self::Prefix(start) => write!(f, "{start}*"),
+            Self::Suffix(end) => write!(f, "*{end}"),
+            Self::Between(start, end) => write!(f, "{start}*{end}"),
+            Self::Contains(word) => write!(f, "*{word}*"),
+        }
+    }
+}
+
+/// Tier 1: refused anywhere in a path, for files and directories, whatever the extension.
+pub const ALWAYS_DENIED: &[Rule] = &[
+    Rule::Exact(".ssh"),
+    Rule::Exact(".aws"),
+    Rule::Exact(".gnupg"),
+    Rule::Exact(".git"),
+    Rule::Exact(".codex"),
+    Rule::Exact(".kube"),
+    Rule::Exact(".docker"),
+    Rule::Exact("keychains"),
+    Rule::Exact(".netrc"),
+    Rule::Exact(".npmrc"),
+    Rule::Exact(".pypirc"),
+    Rule::Exact(".htpasswd"),
+    Rule::Prefix(".env"),
+    Rule::Suffix(".env"),
+    Rule::Prefix(".secret"),
+    Rule::Prefix(".credential"),
+    Rule::Prefix("id_rsa"),
+    Rule::Prefix("id_ed25519"),
+    Rule::Prefix("id_ecdsa"),
+    Rule::Prefix("id_dsa"),
+    Rule::Suffix(".pem"),
+    Rule::Suffix(".p8"),
+    Rule::Suffix(".key"),
+    Rule::Suffix(".p12"),
+    Rule::Suffix(".pfx"),
+    Rule::Suffix(".jks"),
+    Rule::Suffix(".keystore"),
+    Rule::Suffix(".keychain"),
+    Rule::Suffix(".keychain-db"),
+    Rule::Suffix(".kdbx"),
+    Rule::Suffix(".mobileprovision"),
+    Rule::Suffix(".gpg"),
+    Rule::Suffix(".age"),
+    Rule::Suffix(".secret"),
+    Rule::Suffix(".secrets"),
+    Rule::Exact("auth.json"),
+    Rule::Exact("credentials.json"),
+    Rule::Exact("secrets.json"),
+    Rule::Between("service-account", ".json"),
+];
+
+/// Tier 2: refused below the root unless the file is source code. `SecretStore.swift` is code,
+/// `my-secrets.yaml` and `secrets/deploy.sh` are not.
+pub const DENIED_UNLESS_SOURCE: &[Rule] = &[Rule::Contains("secret"), Rule::Contains("credential")];
+
+/// True for a name that no part of a path may have.
+#[must_use]
+pub fn is_always_denied(name: &str) -> bool {
+    matches_any(ALWAYS_DENIED, name)
+}
+
+/// True for a name that rules out everything but source code at or below it.
+#[must_use]
+pub fn is_denied_unless_source(name: &str) -> bool {
+    matches_any(DENIED_UNLESS_SOURCE, name)
+}
+
+fn matches_any(rules: &[Rule], name: &str) -> bool {
+    let folded = fold(name);
+    rules.iter().any(|rule| rule.matches(&folded))
+}
+
+/// Folds names the way case-insensitive file systems compare them, so that `.ENV`, `.ſsh`
+/// (long s) and `.s\u{200c}sh` (invisible joiner) cannot stand in for a denied name.
+fn fold(name: &str) -> Cow<'_, str> {
+    if name.is_ascii() {
+        return if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(name)
+        };
+    }
+    let visible = name.chars().filter(|c| !is_invisible(*c));
+    let upper = visible.flat_map(char::to_uppercase);
+    Cow::Owned(upper.flat_map(char::to_lowercase).collect())
+}
+
+/// Characters that HFS+ skips when it compares names.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denied_names() {
+        for name in [
+            ".env",
+            ".env.local",
+            ".ENV",
+            "prod.env",
+            "a.pem",
+            "AuthKey.p8",
+            "tls.KEY",
+            "x.p12",
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            ".git",
+            ".codex",
+            ".kube",
+            ".docker",
+            "Keychains",
+            "login.keychain-db",
+            "old.keychain",
+            ".netrc",
+            ".npmrc",
+            ".pypirc",
+            ".htpasswd",
+            "id_rsa.pub",
+            "id_ed25519",
+            "id_ecdsa_sk",
+            "id_dsa",
+            "a.pfx",
+            "a.jks",
+            "a.keystore",
+            "a.kdbx",
+            "a.mobileprovision",
+            "a.gpg",
+            "a.age",
+            "a.secret",
+            "a.secrets",
+            ".secrets",
+            ".credentials",
+            "auth.json",
+            "Credentials.JSON",
+            "secrets.json",
+            "service-account-prod.json",
+            ".\u{17f}sh",
+            ".s\u{200c}sh",
+            ".\u{212a}ube",
+        ] {
+            assert!(is_always_denied(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn harmless_names() {
+        for name in [
+            "environment.ts",
+            "env.rs",
+            "keys.rs",
+            "keyboard.swift",
+            "gitlog.go",
+            ".github",
+            ".gitignore",
+            "SecretStore.swift",
+            "CredentialManager.ts",
+            "service-account.ts",
+            "author.json",
+            "straße.rs",
+        ] {
+            assert!(!is_always_denied(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn suspicious_words_are_found_anywhere_in_a_name() {
+        for name in [
+            "my-secrets.yaml",
+            "aws_CREDENTIAL",
+            "secret.tfvars",
+            "SecretStore.swift",
+        ] {
+            assert!(is_denied_unless_source(name), "{name}");
+        }
+        assert!(!is_denied_unless_source("secrecy.rs"));
+    }
+
+    #[test]
+    fn rules_are_written_folded() {
+        for rule in ALWAYS_DENIED.iter().chain(DENIED_UNLESS_SOURCE) {
+            let shown = rule.to_string();
+            assert_eq!(fold(&shown), shown, "a rule in capitals would never match");
+        }
+    }
+}

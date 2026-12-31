@@ -1,0 +1,44 @@
+go, 178 lines, partial: false
+12 constant DefaultInterval @12 | const DefaultInterval
+15 constant StateIdle @15 | const StateIdle State
+16 constant StateRunning @16 | const StateRunning
+17 constant StateStopped @17 | const StateStopped
+18 ~constant maxBackoff @18 | const maxBackoff
+21 constant ErrStopped @21 | var ErrStopped
+24 ~constant defaultClock @24 | var defaultClock Clock
+25 ~constant registry @25 | var registry
+29 type State @29 | type State uint8
+31-40 method State.String @31 | func (s State) String() string
+44 type Job @44 | type Job func(ctx context.Context) error
+47-50 interface Clock @47 | type Clock interface
+  48 method Now @48 | Now() time.Time
+  49 method After @49 | After(d time.Duration) <-chan time.Time
+52 struct systemClock @52 | type systemClock struct
+55 method systemClock.Now @55 | func (systemClock) Now() time.Time
+56 method systemClock.After @56 | func (systemClock) After(d time.Duration) <-chan time.Time
+59-68 struct Scheduler @59 | type Scheduler struct
+  60 ~field mu @60 | mu sync.Mutex
+  61 ~field jobs @61 | jobs map[string]*entry
+  62 ~field state @62 | state State
+  63 ~field clock @63 | clock Clock
+  64 ~field wait @64 | wait sync.WaitGroup
+  65 ~field cancel @65 | cancel context.CancelFunc
+  66 ~field onError @66 | onError func(name string, err error)
+  67 ~field interval @67 | interval time.Duration
+70-74 struct entry @70 | type entry struct
+  71 ~field name @71 | name string
+  72 ~field job @72 | job Job
+  73 ~field failures @73 | failures int
+77 type Option @77 | type Option func(*Scheduler)
+79-81 function WithClock @79 | func WithClock(clock Clock) Option
+83-87 function WithErrorHandler @83 | func WithErrorHandler(handler func(name string, err error)) Option
+89-100 function New @89 | func New(interval time.Duration, options ...Option) *Scheduler
+102-113 method Scheduler.Register @102 | func (s *Scheduler) Register(name string, job Job) error
+115-128 method Scheduler.Start @115 | func (s *Scheduler) Start(ctx context.Context) error
+130-138 method Scheduler.Stop @130 | func (s *Scheduler) Stop()
+140-155 method Scheduler.loop @140 | func (s *Scheduler) loop(ctx context.Context, e *entry)
+157-160 method Scheduler.delay @157 | func (s *Scheduler) delay(e *entry) time.Duration
+163-165 struct Cache @163 | type Cache[K comparable, V any] struct
+  164 ~field values @164 | values map[K]V
+167-170 method Cache.Get @167 | func (c *Cache[K, V]) Get(key K) (value V, ok bool)
+172-178 function Map @172 | func Map[T, U any](items []T, convert func(T) U) []U

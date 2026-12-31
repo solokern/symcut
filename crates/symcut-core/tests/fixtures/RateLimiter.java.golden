@@ -1,0 +1,16 @@
+java, 99 lines, partial: false
+10-99 class RateLimiter @10 | public final class RateLimiter<K extends Comparable<K>> implements AutoCloseable
+  23-36 enum Decision @23 | public enum Decision
+    29-31 method Decision @29 | Decision(boolean permitted)
+    33-35 method isPermitted @33 | public boolean isPermitted()
+  38-48 class Bucket @38 | public record Bucket(long openedAt, int used)
+    45-47 method take @45 | Bucket take(int permits)
+  50-60 interface Listener @51 | public interface Listener<K>
+    52 method onRejected @52 | void onRejected(K key, int requested)
+    54-59 method andThen @54 | default Listener<K> andThen(Listener<K> next)
+  62-65 method RateLimiter @62 | public RateLimiter(Clock clock, Duration window)
+  67-69 method acquire @67 | public Decision acquire(K key)
+  72-82 method acquire @72 | public Decision acquire(K key, int permits)
+  84-89 method call @84 | public <T> T call(K key, Supplier<? extends T> action) throws InterruptedException
+  91-93 method describe @91 | String describe()
+  95-98 method close @96 | public void close()

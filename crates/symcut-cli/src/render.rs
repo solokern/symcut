@@ -1,0 +1,201 @@
+//! The text output: compact, because every character is paid for by the reader.
+
+use crate::output::{
+    ConfigDocument, Document, OutlineDocument, OutlineFile, OutlineSymbol, RefsDocument, Skipped,
+    SliceDocument,
+};
+use std::fmt::{self, Display, Formatter, Write};
+use symcut_core::LineSpan;
+
+/// Shows a document as text. Errors are not shown: they go to standard error.
+pub(crate) struct Text<'a>(pub(crate) &'a Document);
+
+impl Display for Text<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Document::Outline(document) => outline(f, document),
+            Document::Slice(document) => slice(f, document),
+            Document::Refs(document) => refs(f, document),
+            Document::Config(document) => config(f, document),
+            Document::Error(_) => Ok(()),
+        }
+    }
+}
+
+fn outline(f: &mut Formatter<'_>, document: &OutlineDocument) -> fmt::Result {
+    for file in &document.files {
+        outline_file(f, file)?;
+    }
+    if document.omitted > 0 {
+        let more = document.omitted;
+        writeln!(
+            f,
+            "… {more} left out (narrow the path, or raise --max-lines or --budget)"
+        )?;
+    }
+    match skipped(document.skipped) {
+        Some(skipped) => writeln!(f, "skipped {skipped}"),
+        None => Ok(()),
+    }
+}
+
+fn outline_file(f: &mut Formatter<'_>, file: &OutlineFile) -> fmt::Result {
+    write!(f, "{} ({} lines, {}", file.path, file.lines, file.language)?;
+    if file.partial {
+        write!(f, ", partial parse")?;
+    }
+    if file.omitted > 0 {
+        write!(f, ", +{}", file.omitted)?;
+    }
+    writeln!(f, ")")?;
+    file.symbols
+        .iter()
+        .try_for_each(|symbol| outline_symbol(f, symbol, 1))
+}
+
+fn outline_symbol(f: &mut Formatter<'_>, symbol: &OutlineSymbol, level: usize) -> fmt::Result {
+    let span = LineSpan {
+        start: symbol.start,
+        end: symbol.end,
+    };
+    write!(f, "{:level$}{span} {}", "", symbol.signature)?;
+    if symbol.folded > 0 {
+        write!(f, " (+{})", symbol.folded)?;
+    }
+    writeln!(f)?;
+    symbol
+        .children
+        .iter()
+        .try_for_each(|child| outline_symbol(f, child, level + 1))
+}
+
+fn slice(f: &mut Formatter<'_>, document: &SliceDocument) -> fmt::Result {
+    for found in &document.matches {
+        let symbol = &found.location;
+        let span = LineSpan {
+            start: symbol.start,
+            end: symbol.end,
+        };
+        let shown = LineSpan {
+            start: found.code_start,
+            end: found.code_end,
+        };
+        write!(
+            f,
+            "{}:{span} {} {}",
+            document.path, symbol.kind, symbol.name
+        )?;
+        if shown != span {
+            write!(f, " (showing {shown})")?;
+        }
+        writeln!(f)?;
+        // Escape sequences in a file must not reach the terminal. Layout may.
+        let visible = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
+        found
+            .code
+            .chars()
+            .filter(visible)
+            .try_for_each(|c| f.write_char(c))?;
+        writeln!(f)?;
+    }
+    if !document.related.is_empty() {
+        let related = document.related.iter().map(|location| {
+            let span = LineSpan {
+                start: location.start,
+                end: location.end,
+            };
+            format!("{span} {} {}", location.kind, location.name)
+        });
+        writeln!(f, "also: {}", related.collect::<Vec<_>>().join(", "))?;
+    }
+    if document.partial {
+        writeln!(f, "partial parse: other matches may be missing")?;
+    }
+    Ok(())
+}
+
+fn refs(f: &mut Formatter<'_>, document: &RefsDocument) -> fmt::Result {
+    for file in &document.files {
+        writeln!(f, "{}", file.path)?;
+        for found in &file.refs {
+            let kind = match found.kind {
+                "definition" => " def",
+                "string" => " str",
+                "comment" => " com",
+                _ => "",
+            };
+            write!(f, " {}{kind}", found.line)?;
+            if !found.within.is_empty() {
+                write!(f, " [{}]", found.within)?;
+            }
+            writeln!(f, " {}", found.text)?;
+        }
+    }
+    if document.omitted > 0 {
+        writeln!(
+            f,
+            "… {} left out (raise --max or set --lang)",
+            document.omitted
+        )?;
+    }
+    write!(
+        f,
+        "{} found, {} files searched",
+        document.total, document.scanned
+    )?;
+    match skipped(document.skipped) {
+        Some(skipped) => writeln!(f, ", skipped {skipped}"),
+        None => writeln!(f),
+    }
+}
+
+fn config(f: &mut Formatter<'_>, document: &ConfigDocument) -> fmt::Result {
+    let limits = &document.limits;
+    let settings = [
+        ("max_lines", limits.max_lines),
+        ("budget", limits.budget),
+        ("depth", limits.depth),
+        ("max_refs", limits.max_refs),
+        ("max_file_bytes", limits.max_file_bytes),
+        ("max_files", limits.max_files),
+    ];
+    writeln!(f, "[limits]")?;
+    for (name, setting) in settings {
+        let value = match setting.value {
+            usize::MAX => "none".to_owned(),
+            value => value.to_string(),
+        };
+        writeln!(f, "{name} = {value}  # {}", setting.origin)?;
+    }
+    for (name, patterns) in [("ignore", &document.ignore), ("deny", &document.deny)] {
+        for pattern in patterns {
+            writeln!(f, "{name} {}  # {}", pattern.pattern, pattern.origin)?;
+        }
+    }
+    for file in &document.files {
+        writeln!(f, "read {file}")?;
+    }
+    let floor = &document.security_floor;
+    writeln!(f, "always denied: {}", floor.always_denied.join(" "))?;
+    writeln!(
+        f,
+        "denied unless source code: {}",
+        floor.denied_unless_source.join(" ")
+    )
+}
+
+fn skipped(skipped: Skipped) -> Option<String> {
+    let counts = [
+        (skipped.denied, "denied"),
+        (skipped.symlinks, "symlinks"),
+        (skipped.unreadable, "unreadable or too large"),
+    ];
+    let counts = counts.iter().filter(|(count, _)| *count > 0);
+    let mut parts: Vec<String> = counts
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    if skipped.file_limit_reached {
+        parts.push("everything after the file limit".to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}

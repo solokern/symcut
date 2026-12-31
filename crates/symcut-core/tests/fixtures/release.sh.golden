@@ -1,0 +1,7 @@
+shell, 60 lines, partial: false
+8 function log @8 | log()
+10-13 function die @10 | die()
+15-20 function require @15 | function require
+22-29 function checksum @22 | checksum()
+31-46 function write-manifest @31 | write-manifest()
+48-58 function main @48 | main()

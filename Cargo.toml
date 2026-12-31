@@ -1,0 +1,70 @@
+[workspace]
+members = ["crates/symcut-core", "crates/symcut-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+homepage = "https://github.com/solokern/symcut#readme"
+repository = "https://github.com/solokern/symcut"
+authors = ["solokern"]
+
+[workspace.dependencies]
+symcut-core = { path = "crates/symcut-core", version = "0.1.0" }
+
+clap = { version = "4.6", features = ["derive"] }
+ignore = "0.4.34"
+libc = "0.2"
+memchr = "2.7"
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
+unicode-ident = "1"
+
+tree-sitter = "0.25.10"
+tree-sitter-go = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-swift = "0.7"
+tree-sitter-typescript = "0.23"
+
+jsonschema = { version = "0.68", default-features = false }
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+exit = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+lto = true
+strip = true
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+
+# Written by `dist init`: release archives are built with this profile.
+[profile.dist]
+inherits = "release"

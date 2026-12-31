@@ -1,0 +1,148 @@
+//! Errors with stable, machine-readable codes.
+
+use std::io;
+
+/// A `Result` whose error is [`Error`] unless stated otherwise.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Why a request could not be answered.
+///
+/// Paths are shown the way outlines show them: relative to the workspace when inside it.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The path does not exist.
+    #[error("{path} does not exist")]
+    NotFound {
+        /// The path as given.
+        path: String,
+    },
+    /// The file was read but does not define the symbol.
+    #[error("no symbol `{symbol}` in {path}{}", hint(similar, *partial))]
+    SymbolNotFound {
+        /// The name that was asked for.
+        symbol: String,
+        /// The file that was searched.
+        path: String,
+        /// Names in the file that look alike.
+        similar: Vec<String>,
+        /// The grammar met syntax it could not read, so the symbol may still exist.
+        partial: bool,
+    },
+    /// The path matches the built-in secret denylist, which no configuration can relax.
+    #[error("{path} is on the built-in secret denylist")]
+    SecretDenied {
+        /// The path as given.
+        path: String,
+    },
+    /// The path matches a deny pattern added by configuration.
+    #[error("{path} is denied by the configured pattern `{pattern}`")]
+    PolicyDenied {
+        /// The path as given.
+        path: String,
+        /// The pattern that matched.
+        pattern: String,
+    },
+    /// The path, or what it links to, is not below the root.
+    #[error("{path} is outside the root")]
+    OutsideRoot {
+        /// The path as given.
+        path: String,
+    },
+    /// A directory was needed.
+    #[error("{path} is not a directory")]
+    NotADirectory {
+        /// The path as given.
+        path: String,
+    },
+    /// The path is a directory, symlink, pipe, socket or device.
+    #[error("{path} is not a regular file")]
+    NotAFile {
+        /// The path as given.
+        path: String,
+    },
+    /// The file is over the size limit, or grew past it while it was read.
+    #[error("{path} is larger than the limit of {limit} bytes")]
+    TooLarge {
+        /// The path as given.
+        path: String,
+        /// The limit in force.
+        limit: u64,
+    },
+    /// The file contains NUL bytes.
+    #[error("{path} is a binary file")]
+    Binary {
+        /// The path as given.
+        path: String,
+    },
+    /// The operating system refused the read.
+    #[error("cannot read {path}: {source}")]
+    Unreadable {
+        /// The path as given.
+        path: String,
+        /// The underlying failure.
+        source: io::Error,
+    },
+    /// The file extension belongs to no supported language.
+    #[error("{path} is not in a supported language")]
+    UnknownLanguage {
+        /// The path or language name as given.
+        path: String,
+    },
+    /// The text cannot name a symbol.
+    #[error("`{symbol}` is not a symbol name")]
+    InvalidSymbol {
+        /// The text as given.
+        symbol: String,
+    },
+    /// An ignore or deny pattern is malformed, or tries to re-include paths.
+    #[error("bad pattern `{pattern}`: {reason}")]
+    InvalidPattern {
+        /// The pattern as given.
+        pattern: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+}
+
+impl Error {
+    /// A stable identifier for scripts and agents. Messages may change, codes do not.
+    ///
+    /// ```
+    /// use symcut_core::{Error, Policy, Workspace};
+    ///
+    /// let refused = Workspace::open(None, Policy::default())?.resolve(".env").unwrap_err();
+    /// assert_eq!(refused.code(), "SECRET_DENIED");
+    /// # Ok::<(), Error>(())
+    /// ```
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound { .. } => "NOT_FOUND",
+            Self::SymbolNotFound { .. } => "SYMBOL_NOT_FOUND",
+            Self::SecretDenied { .. } => "SECRET_DENIED",
+            Self::PolicyDenied { .. } => "POLICY_DENIED",
+            Self::OutsideRoot { .. } => "OUTSIDE_ROOT",
+            Self::NotADirectory { .. } => "NOT_A_DIRECTORY",
+            Self::NotAFile { .. } => "NOT_A_FILE",
+            Self::TooLarge { .. } => "TOO_LARGE",
+            Self::Binary { .. } => "BINARY",
+            Self::Unreadable { .. } => "UNREADABLE",
+            Self::UnknownLanguage { .. } => "UNKNOWN_LANGUAGE",
+            Self::InvalidSymbol { .. } => "INVALID_SYMBOL",
+            Self::InvalidPattern { .. } => "INVALID_PATTERN",
+        }
+    }
+}
+
+fn hint(similar: &[String], partial: bool) -> String {
+    let mut hint = String::new();
+    if partial {
+        hint.push_str(" (some syntax was not understood)");
+    }
+    if !similar.is_empty() {
+        hint.push_str("; similar: ");
+        hint.push_str(&similar.join(", "));
+    }
+    hint
+}

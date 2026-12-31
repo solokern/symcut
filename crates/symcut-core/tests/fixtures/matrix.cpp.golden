@@ -1,0 +1,20 @@
+cpp, 102 lines, partial: false
+7-102 module linear @7 | namespace linear
+  9-12 class ShapeError @9 | class ShapeError : public std::runtime_error
+    11 method ShapeError @11 | explicit ShapeError(const std::string &what)
+  14-19 struct Shape @14 | struct Shape
+    18 method operator== @18 | bool operator==(const Shape &other) const
+  21 enum Axis @21 | enum class Axis : unsigned char
+  23-52 class Matrix @24 | class Matrix final
+    28 method Matrix @28 | Matrix(std::size_t rows, std::size_t columns, T fill = T{})
+    29 method Matrix @29 | Matrix(std::initializer_list<std::initializer_list<T>> rows)
+    30 method ~Matrix @30 | ~Matrix()
+    32 method shape @32 | Shape shape() const noexcept
+    34-36 method operator() @34 | T &operator()(std::size_t row, std::size_t column)
+    38 method operator* @38 | Matrix operator*(const Matrix &other) const
+    40-45 method map @41 | auto map(F &&function) const -> Matrix<decltype(function(T{}))>
+    47 method reader @47 | std::function<T(std::size_t, std::size_t)> reader() const
+  54-61 method Matrix.Matrix @55 | Matrix<T, Alignment>::Matrix(std::size_t rows, std::size_t columns, T fill)
+  63-80 method Matrix.operator* @64 | Matrix<T, Alignment> Matrix<T, Alignment>::operator*(const Matrix &other) const
+  86-89 function nearly_equal @86 | bool nearly_equal(double a, double b)
+  93-100 function trace @93 | double trace(const Matrix<double> &matrix)

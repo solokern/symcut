@@ -1,0 +1,40 @@
+# symcut
+
+> symcut is an open-source command-line tool and Rust library that outlines source code, prints single
+> definitions and finds references, so that AI coding agents do not have to read whole files. It runs
+> on macOS and Linux, needs no index or network, and refuses to read secrets.
+
+Repository: https://github.com/solokern/symcut
+License: MIT OR Apache-2.0
+
+Install one of these ways:
+
+- `brew install solokern/tap/symcut`
+- `cargo install symcut --locked`
+- `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/solokern/symcut/releases/latest/download/symcut-installer.sh | sh`
+
+Use:
+
+- `symcut outline <path...>`: signatures and line ranges. Add `--budget 2000` for large directories
+- `symcut slice <file> <symbol>`: the source of one definition, such as `Store.open`
+- `symcut refs <symbol> --root <dir>`: uses of a name, with the definition around each
+- `symcut agent-guide`: instructions to paste into AGENTS.md, CLAUDE.md or .cursorrules
+- `--json` on any of these except `agent-guide` prints versioned JSON
+
+Languages: Swift, TypeScript, TSX, JavaScript, JSX, Rust, Python and Go with tree-sitter. C, C++, Java,
+Kotlin, Blood and shell with a line scanner.
+
+Exit codes: 0 done, 1 not found, 2 wrong usage, 3 refused by policy.
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/solokern/symcut/main/README.md): commands, configuration, benchmarks
+- [Security](https://raw.githubusercontent.com/solokern/symcut/main/SECURITY.md): threat model and the files that are always refused
+- [Architecture](https://raw.githubusercontent.com/solokern/symcut/main/ARCHITECTURE.md): how it works
+- [JSON Schema](https://raw.githubusercontent.com/solokern/symcut/main/schemas/v1.output.schema.json): the output of `--json`
+
+## Optional
+
+- [Library documentation](https://docs.rs/symcut-core): the `symcut-core` crate
+- [Contributing](https://raw.githubusercontent.com/solokern/symcut/main/CONTRIBUTING.md)
+- [Changelog](https://raw.githubusercontent.com/solokern/symcut/main/CHANGELOG.md)

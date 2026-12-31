@@ -1,0 +1,12 @@
+c, 44 lines, partial: false
+7 ~constant RING_BUFFER_MAX @7 | #define RING_BUFFER_MAX
+8 macro RING_MIN @8 | #define RING_MIN(a, b)
+14-19 struct ring_buffer_t (ring_buffer) @19 | typedef struct ring_buffer ring_buffer_t
+21-25 enum ring_status_t @25 | typedef enum ring_status_t
+27 type ring_observer @27 | typedef void (*ring_observer)(const ring_buffer_t *buffer, ring_status_t status)
+28 type ring_ticks @28 | typedef unsigned long ring_ticks
+30-33 struct ring_stats @30 | struct ring_stats
+35 function ring_buffer_new @35 | ring_buffer_t *ring_buffer_new(size_t capacity)
+36 function ring_buffer_free @36 | void ring_buffer_free(ring_buffer_t *buffer)
+37 function ring_buffer_write @37 | ring_status_t ring_buffer_write(ring_buffer_t *buffer, const uint8_t *bytes, size_t length)
+38 function ring_buffer_read @38 | size_t ring_buffer_read(ring_buffer_t *buffer, uint8_t *out, size_t length)

@@ -1,0 +1,52 @@
+// Counts words per section. fn not_a_function() {}
+namespace report
+
+priv const MAX_SECTIONS: u32 = 64
+pub const TITLE: str = "Report { draft }"
+
+/// One heading and what follows it.
+pub struct Section { title: str, words: u64 }
+
+pub enum Outcome {
+    Empty,
+    Counted(u64),
+}
+
+pub trait Render {
+    fn render(self) -> str
+}
+
+impl Render for Section {
+    fn render(self) -> str { "${self.title}: ${self.words} words" }
+}
+
+impl Section {
+    pub fn is_empty(self) -> bool {
+        self.words == 0
+    }
+}
+
+pub fn read_sections(path: str) -> Vec<Section> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.fs.read_text(path)
+    let sections: Vec<Section> = []
+    for block in std.text.split(text, "\n# ") {
+        if sections.len() == MAX_SECTIONS { break }
+        let .Some(title) = std.text.lines(block).first() else { continue }
+        sections.push(Section { title: title, words: count(block) })
+    }
+    sections
+}
+
+priv fn count(text: str) -> u64 { std.text.words(text).len() }
+
+pub fn summarize(
+    sections: Vec<Section>,
+    limit: u32, // sections to show
+) -> Outcome {
+    let total: u64 = 0
+    for section in sections {
+        total = total + section.words
+    }
+    if total == 0 { return Outcome.Empty }
+    Outcome.Counted(total)
+}

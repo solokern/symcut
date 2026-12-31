@@ -1,0 +1,14 @@
+blood, 52 lines, partial: false
+4 constant MAX_SECTIONS @4 | priv const MAX_SECTIONS: u32
+5 constant TITLE @5 | pub const TITLE: str
+8 struct Section @8 | pub struct Section
+10-13 enum Outcome @10 | pub enum Outcome
+15-17 trait Render @15 | pub trait Render
+  16 method render @16 | fn render(self) -> str
+19-21 impl Section @19 | impl Render for Section
+  20 method render @20 | fn render(self) -> str
+23-27 impl Section @23 | impl Section
+  24-26 method is_empty @24 | pub fn is_empty(self) -> bool
+29-38 function read_sections @29 | pub fn read_sections(path: str) -> Vec<Section> needs { std.sys.Fs } fails { std.sys.IoError }
+40 function count @40 | priv fn count(text: str) -> u64
+42-52 function summarize @42 | pub fn summarize(sections: Vec<Section>, limit: u32) -> Outcome

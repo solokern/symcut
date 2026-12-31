@@ -1,0 +1,635 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "symcut output, version 1",
+  "description": "One line of JSON on standard output, told apart by `type`.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "outline"
+        }
+      },
+      "$ref": "#/$defs/OutlineDocument",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "slice"
+        }
+      },
+      "$ref": "#/$defs/SliceDocument",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "refs"
+        }
+      },
+      "$ref": "#/$defs/RefsDocument",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "config"
+        }
+      },
+      "$ref": "#/$defs/ConfigDocument",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "error"
+        }
+      },
+      "$ref": "#/$defs/ErrorDocument",
+      "required": [
+        "type"
+      ]
+    }
+  ],
+  "$defs": {
+    "ConfigDocument": {
+      "description": "`symcut config --show`",
+      "type": "object",
+      "properties": {
+        "deny": {
+          "description": "Patterns that are refused, on top of the security floor.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pattern"
+          }
+        },
+        "files": {
+          "description": "The files that were read, weakest first.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ignore": {
+          "description": "Patterns skipped in directory walks.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pattern"
+          }
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "security_floor": {
+          "$ref": "#/$defs/SecurityFloor"
+        }
+      },
+      "required": [
+        "schema_version",
+        "files",
+        "limits",
+        "ignore",
+        "deny",
+        "security_floor"
+      ]
+    },
+    "ErrorDocument": {
+      "description": "The command failed as a whole.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/Problem"
+        },
+        "schema_version": {
+          "const": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "error"
+      ]
+    },
+    "Limits": {
+      "description": "The limits in force, each with the layer that set it.",
+      "type": "object",
+      "properties": {
+        "budget": {
+          "description": "Approximate tokens printed by `outline`.",
+          "$ref": "#/$defs/Setting"
+        },
+        "depth": {
+          "description": "Levels of nesting printed by `outline`.",
+          "$ref": "#/$defs/Setting"
+        },
+        "max_file_bytes": {
+          "description": "Larger files are refused.",
+          "$ref": "#/$defs/Setting"
+        },
+        "max_files": {
+          "description": "Directory walks stop here.",
+          "$ref": "#/$defs/Setting"
+        },
+        "max_lines": {
+          "description": "Lines printed by `outline`.",
+          "$ref": "#/$defs/Setting"
+        },
+        "max_refs": {
+          "description": "References printed by `refs`.",
+          "$ref": "#/$defs/Setting"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_lines",
+        "budget",
+        "depth",
+        "max_refs",
+        "max_file_bytes",
+        "max_files"
+      ]
+    },
+    "Location": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "description": "The last line, inclusive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "description": "With the enclosing names, as in `Store.open`.",
+          "type": "string"
+        },
+        "start": {
+          "description": "The first line, 1-based.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "start",
+        "end"
+      ]
+    },
+    "Origin": {
+      "description": "The layer a setting comes from, weakest first.",
+      "type": "string",
+      "enum": [
+        "default",
+        "user",
+        "repo",
+        "cli"
+      ]
+    },
+    "OutlineDocument": {
+      "description": "`symcut outline`",
+      "type": "object",
+      "properties": {
+        "errors": {
+          "description": "Paths that could not be outlined.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Problem"
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutlineFile"
+          }
+        },
+        "omitted": {
+          "description": "Definitions and files left out to stay within `max_lines` and `budget`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "skipped": {
+          "$ref": "#/$defs/Skipped"
+        }
+      },
+      "required": [
+        "schema_version",
+        "files",
+        "omitted",
+        "skipped",
+        "errors"
+      ]
+    },
+    "OutlineFile": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "lines": {
+          "description": "Lines in the file.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "omitted": {
+          "description": "Top-level definitions that are not in `symbols`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "partial": {
+          "description": "Some syntax was not understood, so symbols may be missing.",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbols": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutlineSymbol"
+          }
+        }
+      },
+      "required": [
+        "path",
+        "language",
+        "lines",
+        "partial",
+        "symbols"
+      ]
+    },
+    "OutlineSymbol": {
+      "type": "object",
+      "properties": {
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutlineSymbol"
+          }
+        },
+        "end": {
+          "description": "The last line, inclusive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "folded": {
+          "description": "Nested definitions that are not in `children`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        },
+        "start": {
+          "description": "The first line, 1-based.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "signature",
+        "start",
+        "end"
+      ]
+    },
+    "Pattern": {
+      "type": "object",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "pattern": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pattern",
+        "origin"
+      ]
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Stable, as in `SECRET_DENIED`.",
+          "type": "string"
+        },
+        "message": {
+          "description": "For people. May change between releases.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "RefsDocument": {
+      "description": "`symcut refs`",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Files that define the symbol come first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RefsFile"
+          }
+        },
+        "omitted": {
+          "description": "Lines left out to stay within `max_refs`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "scanned": {
+          "description": "Files searched.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "skipped": {
+          "$ref": "#/$defs/Skipped"
+        },
+        "symbol": {
+          "type": "string"
+        },
+        "total": {
+          "description": "Lines found, including omitted ones.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "symbol",
+        "total",
+        "omitted",
+        "scanned",
+        "files",
+        "skipped"
+      ]
+    },
+    "RefsFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RefsLine"
+          }
+        }
+      },
+      "required": [
+        "path",
+        "refs"
+      ]
+    },
+    "RefsLine": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "`definition`, `reference`, `string` or `comment`.",
+          "type": "string"
+        },
+        "line": {
+          "description": "1-based.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "within": {
+          "description": "The enclosing definitions, as in `Store.open`. Empty at the top level.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "kind",
+        "within",
+        "text"
+      ]
+    },
+    "SecurityFloor": {
+      "description": "The built-in secret denylist. No setting changes it.",
+      "type": "object",
+      "properties": {
+        "always_denied": {
+          "description": "Refused anywhere in a path.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "denied_unless_source": {
+          "description": "Refused below the root unless the file is source code.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "always_denied",
+        "denied_unless_source"
+      ]
+    },
+    "Setting": {
+      "type": "object",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "value": {
+          "description": "`null` means no limit.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "origin"
+      ]
+    },
+    "Skipped": {
+      "description": "What directory walks left out.",
+      "type": "object",
+      "properties": {
+        "denied": {
+          "description": "Refused by the denylist or a deny pattern.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "file_limit_reached": {
+          "description": "The walk stopped at `max_files`.",
+          "type": "boolean"
+        },
+        "symlinks": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "unreadable": {
+          "description": "Binary, over the size limit, or refused by the operating system.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "denied",
+        "symlinks",
+        "unreadable",
+        "file_limit_reached"
+      ]
+    },
+    "SliceDocument": {
+      "description": "`symcut slice`",
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SliceMatch"
+          }
+        },
+        "partial": {
+          "description": "Some syntax was not understood, so matches may be missing.",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "related": {
+          "description": "Lesser matches, such as the `impl` blocks of a struct.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Location"
+          }
+        },
+        "schema_version": {
+          "const": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "path",
+        "language",
+        "partial",
+        "matches",
+        "related"
+      ]
+    },
+    "SliceMatch": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "code_end": {
+          "description": "The last line in `code`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "code_start": {
+          "description": "The first line in `code`. Differs from `start` when context was asked for.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "end": {
+          "description": "The last line, inclusive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "description": "With the enclosing names, as in `Store.open`.",
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        },
+        "start": {
+          "description": "The first line, 1-based.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "start",
+        "end",
+        "signature",
+        "code_start",
+        "code_end",
+        "code"
+      ]
+    }
+  }
+}

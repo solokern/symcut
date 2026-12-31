@@ -1,0 +1,32 @@
+[package]
+name = "symcut"
+description = "Fast tree-sitter code outliner, symbol slicer and reference finder for AI coding agents"
+keywords = ["tree-sitter", "ai-agents", "code-navigation", "outline", "cli"]
+categories = ["command-line-utilities", "development-tools", "text-processing"]
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "symcut"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+symcut-core.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

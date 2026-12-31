@@ -1,0 +1,3 @@
+* text=auto eol=lf
+crates/symcut-core/tests/fixtures/** linguist-vendored
+Cargo.lock linguist-generated

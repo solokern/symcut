@@ -1,0 +1,42 @@
+typescript, 143 lines, partial: false
+3 reexport  @3 | export { HttpError } from "./errors"
+4 reexport  @4 | export type { Json } from "./json"
+6 type Method @6 | export type Method = "GET" | "POST" | "PUT" | "DELETE"
+8-14 interface RequestOptions @8 | export interface RequestOptions<TBody = unknown>
+  9 ~field method @9 | method?: Method
+  10 ~field body @10 | body?: TBody
+  11 ~field headers @11 | headers?: Record<string, string>
+  12 ~field signal @12 | signal?: AbortSignal
+  13 method onRetry @13 | onRetry?(attempt: number, error: Error): void
+16-19 interface Page @16 | export interface Page<T>
+  17 ~field items @17 | items: T[]
+  18 ~field nextCursor @18 | nextCursor: string | null
+21-25 enum RetryPolicy @21 | export enum RetryPolicy
+27 constant DEFAULT_TIMEOUT_MS @27 | const DEFAULT_TIMEOUT_MS
+28 constant RETRYABLE_STATUS @28 | export const RETRYABLE_STATUS = new Set(…)
+30 constant userSchema @30 | export const userSchema = z.object(…)
+32-36 module fastify @32 | declare module "fastify"
+  33-35 interface FastifyRequest @33 | interface FastifyRequest
+    34 ~field user @34 | user: string
+38-44 class Transport @38 | export abstract class Transport
+  39 method send @39 | abstract send(url: string, init: RequestInit): Promise<Response>
+  41-43 method log @41 | protected log(message: string): void
+46-51 class FetchTransport @46 | export class FetchTransport extends Transport
+  47-50 method send @47 | async send(url: string, init: RequestInit): Promise<Response>
+54-130 class ApiClient @54 | export class ApiClient
+  55 ~field #instances @55 | static #instances
+  57 ~field baseUrl @57 | readonly baseUrl: URL
+  58 ~field transport @58 | private readonly transport: Transport
+  59 ~field inFlight @59 | private inFlight
+  61-69 method constructor @61 | constructor(baseUrl: string, transport: Transport = new FetchTransport(), private readonly policy: RetryPolicy = RetryPolicy.Idempotent)
+  71-73 method instances @71 | static get instances(): number
+  75-90 method request @75 | async request<TResult, TBody = unknown>(path: string, options: RequestOptions<TBody> = {}): Promise<TResult>
+  92-101 method paginate @92 | async *paginate<T>(path: string, limit = 100): AsyncGenerator<T, void, undefined>
+  103-107 method canRetry @103 | private canRetry = (method: Method, status: number): boolean
+  109-129 method attempt @109 | private async attempt<TResult, TBody>(path: string, method: Method, options: RequestOptions<TBody>): Promise<TResult>
+132-135 function backoff @132 | export function backoff(attempt: number, base = 200): number
+  133 ~function jitter @133 | const jitter = ()
+137 function parse @137 | export function parse(input: string): number
+138 function parse @138 | export function parse(input: number): string
+139-141 function parse @139 | export function parse(input: string | number): string | number
+143 constant default @143 | export default new ApiClient(…)

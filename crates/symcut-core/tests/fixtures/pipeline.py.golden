@@ -1,0 +1,31 @@
+python, 129 lines, partial: false
+12 ~constant logger @12 | logger
+14 constant DEFAULT_BATCH_SIZE @14 | DEFAULT_BATCH_SIZE
+15 constant MAX_ATTEMPTS @15 | MAX_ATTEMPTS: int
+17 type Transform @17 | type Transform[T] = Callable[[T], Awaitable[T | None]]
+20-21 class PipelineError @20 | class PipelineError(Exception)
+24-31 class Record @25 | class Record
+  26 ~constant key @26 | key: str
+  27 ~constant payload @27 | payload: dict[str, object]
+  28 ~constant tags @28 | tags: frozenset[str]
+  30-31 method with_tag @30 | def with_tag(self, tag: str) -> Record
+34-37 class Sink @34 | class Sink(Protocol)
+  35 method write @35 | async def write(self, batch: list[Record]) -> int
+  37 method close @37 | async def close(self) -> None
+40-54 function retry @40 | def retry(attempts: int = MAX_ATTEMPTS, *, base_delay: float = 0.1)
+  41-52 ~function decorate @41 | def decorate(function)
+    42-50 ~function wrapper @43 | async def wrapper(*args, **kwargs)
+57-114 class Pipeline @57 | class Pipeline
+  58 ~constant concurrency @58 | concurrency
+  60-70 method __init__ @60 | def __init__(self, source: AsyncIterator[Record], sink: Sink, batch_size: int = DEFAULT_BATCH_SIZE) -> None
+  72-74 method transform @72 | def transform(self, function: Transform[Record]) -> Transform[Record]
+  76-78 method name @77 | def name(self) -> str
+  80-82 method written @81 | def written(self) -> int
+  84-86 method _chunks @85 | def _chunks(records: list[Record], size: int) -> list[list[Record]]
+  88-94 method _apply @88 | async def _apply(self, record: Record) -> Record | None
+  96-98 method _flush @97 | async def _flush(self, batch: list[Record]) -> None
+  100-114 method run @100 | async def run(self) -> int
+117-118 function parse_tags @118 | def parse_tags(raw: str) -> frozenset[str]
+119-120 function parse_tags @120 | def parse_tags(raw: None) -> None
+121-124 function parse_tags @121 | def parse_tags(raw: str | None) -> frozenset[str] | None
+128 constant PROGRAM @128 | PROGRAM

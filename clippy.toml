@@ -1,0 +1,16 @@
+allow-dbg-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-unwrap-in-tests = true
+doc-valid-idents = ["TypeScript", "JavaScript", "GitHub", ".."]
+
+# Every read must go through `symcut_core::read_regular_file`, which refuses symlinks, pipes,
+# devices and files over the size limit. See SECURITY.md.
+disallowed-methods = [
+  { path = "std::fs::read", reason = "use symcut_core::read_regular_file" },
+  { path = "std::fs::read_to_string", reason = "use symcut_core::read_regular_file" },
+  { path = "std::fs::File::open", reason = "use symcut_core::read_regular_file" },
+  { path = "std::fs::OpenOptions::open", reason = "use symcut_core::read_regular_file" },
+]
