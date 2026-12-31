@@ -40,7 +40,7 @@ pub(crate) enum Command {
 
 #[derive(Args, Debug)]
 pub(crate) struct Common {
-    /// Resolve paths here and refuse everything outside [default: current directory]
+    /// Start paths here and refuse everything outside [default: current directory]
     #[arg(long, value_name = "DIR")]
     pub(crate) root: Option<PathBuf>,
 
@@ -104,7 +104,11 @@ pub(crate) struct Refs {
     /// The name, matched as a whole word
     pub(crate) symbol: String,
 
-    /// Only these languages, comma separated
+    /// Files or directories to search
+    #[arg(value_name = "PATH", default_value = ".")]
+    pub(crate) paths: Vec<PathBuf>,
+
+    /// Only these languages, comma separated. Also names the language of an unknown extension
     #[arg(long, value_name = "LANG", value_delimiter = ',', value_parser = parse_language)]
     pub(crate) lang: Vec<Language>,
 

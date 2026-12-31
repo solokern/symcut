@@ -6,7 +6,7 @@ Please use [private vulnerability reporting](https://github.com/solokern/symcut/
 not a public issue. Include the command, the file names involved and what was printed. Do not
 include a real secret.
 
-A way past the security floor or `--root`, a crash or hang caused by a crafted file, and terminal
+A way past the security floor or out of the root, a crash or hang caused by a crafted file, and terminal
 escapes in the output all count. The latest release gets the fixes.
 
 ## Threat model
@@ -20,8 +20,8 @@ stranger.
 |---|---|
 | A request for `.env`, a key or a credential file | Refused by name, before the disk is consulted. The answer is the same whether or not the file exists |
 | Another spelling: `.ENV`, `x/../.ssh`, look-alike or invisible characters | Paths are normalized and names are folded before they are compared |
-| A symlink with an innocent name | The path is checked again after its links are resolved. Walks never follow links |
-| A path outside the project | Refused with `--root`, with the same answer whether or not the file exists. Use it whenever an agent supplies the paths |
+| A symlink with an innocent name | Refused, whether it is the file or a directory on the way to it, and wherever it leads. Walks step over links and count them |
+| A path outside the project | Refused, with the same answer whether or not the file exists. The project is `--root`, or the current directory without it |
 | A file swapped for a link, a pipe or a device | Opened with `O_NOFOLLOW` and `O_NONBLOCK`, then checked and read through the same descriptor |
 | A huge or growing file | Refused over 2 MiB, or over the configured limit, which cannot exceed 16 MiB |
 | Source code made to hang or crash the parser | Work per byte is capped, parsing and scanning stop after 5 seconds, lines of 64 KiB or more are not parsed, trees are walked without recursion, and nesting is capped |
@@ -40,8 +40,8 @@ list equal to the code. Letter case does not matter.
 
 **Always refused**, for a file or directory anywhere in the path:
 
-- Directories: `.ssh`, `.aws`, `.gnupg`, `.git`, `.codex`, `.claude`, `.kube`, `.docker`, `keychains`,
-  `.secret*`, `.credential*`
+- Directories: `.ssh`, `.aws`, `.gnupg`, `.git`, `.codex`, `.claude`, `.gemini`, `.kube`, `.docker`,
+  `keychains`, `.secret*`, `.credential*`
 - Settings that hold passwords or tokens: `.env*`, `*.env`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`,
   `.pgpass`, `.my.cnf`, `.htpasswd`, `.vault-token`, `.s3cfg`, `.boto`, `.dockercfg`, `.claude.json*`,
   `gh/hosts.yml`, `auth.json`, `credentials.json`, `secrets.json`, `service-account*.json`
@@ -60,8 +60,21 @@ because they often hold the values themselves.
 
 A refusal prints `SECRET_DENIED` and exits with 3.
 
-The names count above the root as well, except for the last two. So symcut refuses to work in a
-checkout below `.claude/` or `.codex/`, where some agents keep their worktrees.
+The names count above the root as well, except for the last two.
+
+**The one exception** is for worktrees, which coding agents keep next to their logins. Paths inside
+`.claude/worktrees/*/`, `.codex/worktrees/*/` and `.gemini/worktrees/*/` can be read, where `*` is the
+name of one directory:
+
+| Path | Answer |
+|---|---|
+| `.claude/worktrees/fix-login/src/app.ts` | Read, also when `.claude/worktrees/fix-login` is the root |
+| `.claude/worktrees/fix-login/.env`, `.codex/worktrees/a1/auth.json` | Refused: all the rules above hold inside a worktree |
+| `.claude.json`, `.claude/settings.json`, `.codex/auth.json`, `.gemini/oauth_creds.json` | Refused: not in a worktree |
+| `.claude/worktrees`, `.claude/worktrees/notes.md` | Refused: beside the worktrees |
+| `.claude/worktrees/fix-login/../../settings.json`, `.claude/worktrees/fix-login/../other/app.ts` | Refused: `..` may not step out of a worktree |
+
+The exception holds for this spelling only, not for `.Claude/Worktrees`.
 
 ## What it does not do
 
@@ -70,7 +83,9 @@ checkout below `.claude/` or `.codex/`, where some agents keep their worktrees.
   constants, but show default arguments and the start of attributes. Use a secret scanner for that.
 - **Restrict the agent.** An agent that may run `cat` can still run `cat`. symcut is a safer default,
   not a sandbox.
-- **Confine paths without `--root`.** The floor still holds, but any other file can be named.
+- **Question the root.** Whoever writes the command line chooses `--root`, and it may be any directory
+  that the floor allows, or a link to one. To hold an agent to one project, set the current directory and
+  do not let it pass `--root`.
 - **Recognize hard links.** A hard link to a secret under a harmless name is, to the system, that
   harmless file.
 - **Win every race with a local attacker.** The last part of a path cannot be swapped for a link. If

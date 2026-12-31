@@ -44,9 +44,16 @@ pub enum Error {
         /// The pattern that matched.
         pattern: String,
     },
-    /// The path, or what it links to, is not below the root.
+    /// The path is not below the root.
     #[error("{path} is outside the root")]
     OutsideRoot {
+        /// The path as given.
+        path: String,
+    },
+    /// A symlink is on the way from the root to the file, or is the file itself. Where it leads
+    /// is not told.
+    #[error("{path} goes through a symlink, and those are never followed")]
+    SymlinkRefused {
         /// The path as given.
         path: String,
     },
@@ -133,6 +140,7 @@ impl Error {
             Self::SecretDenied { .. } => "SECRET_DENIED",
             Self::PolicyDenied { .. } => "POLICY_DENIED",
             Self::OutsideRoot { .. } => "OUTSIDE_ROOT",
+            Self::SymlinkRefused { .. } => "SYMLINK_REFUSED",
             Self::NotADirectory { .. } => "NOT_A_DIRECTORY",
             Self::NotAFile { .. } => "NOT_A_FILE",
             Self::TooLarge { .. } => "TOO_LARGE",

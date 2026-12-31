@@ -159,6 +159,8 @@ pub(crate) struct RefsDocument {
     /// Files that define the symbol come first.
     pub(crate) files: Vec<RefsFile>,
     pub(crate) skipped: Skipped,
+    /// Paths that could not be searched.
+    pub(crate) errors: Vec<Problem>,
 }
 
 #[derive(Debug, JsonSchema, Serialize)]
@@ -197,6 +199,9 @@ pub(crate) struct ConfigDocument {
 pub(crate) struct SecurityFloor {
     /// Refused anywhere in a path.
     pub(crate) always_denied: Vec<String>,
+    /// Worktrees of coding agents. The directories around them are refused, and names below them
+    /// are judged as anywhere else.
+    pub(crate) except_below: Vec<String>,
     /// Refused below the root unless the file is source code.
     pub(crate) denied_unless_source: Vec<String>,
 }

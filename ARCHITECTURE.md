@@ -22,14 +22,16 @@ program built on it gets the same protection. Lints in [`Cargo.toml`](Cargo.toml
  directory ──► walk ───────────────┘
 ```
 
-### Paths: `workspace.rs`, `walk.rs`, `policy/`
+### Paths: `workspace.rs`, `walk.rs`, `select.rs`, `policy/`
 
 A `Target` is a path that passed every check, and only `Workspace::resolve` and the walker make one.
 Code that reads files takes a `Target`, so forgetting the check does not compile.
 
-`resolve` judges a path twice: as it was written, and after its links are resolved. The walker is
-written here rather than taken from a crate because each entry needs the same judgment, and because
-what was left out has to be counted.
+`resolve` judges a path as it was written, refuses it when a symlink is on the way, and judges the place
+that the system finds for it. Links above the root are the one exception, because `/tmp` is a link on
+macOS. The walker is written here rather than taken from a crate because each entry needs the same
+judgment, and because what was left out has to be counted. `select.rs` turns the paths given to
+`outline` and `refs` into files, so both take them alike.
 
 A directory may bring its own rules (`policy/local.rs`). The walker sees such a file in the listing it
 has read anyway, so directories without one cost nothing. `resolve` looks for one in each directory
@@ -91,8 +93,10 @@ schema version 1, fields are only added.
 
 ## Rules that must hold
 
-1. No setting removes a rule from the denylist. There is no function that could.
-2. Every path is checked before and after links are resolved.
+1. No setting removes a rule from the denylist. There is no function that could. The one exception, for
+   the worktrees of agents, is compiled in as well.
+2. Every path is checked as written and again as the system resolves it, and no symlink below the root is
+   followed.
 3. Every read goes through `read_regular_file`.
 4. A repository's config can only tighten.
 5. Work on hostile input is bounded: file size, file count, steps per byte, parse time, and 64 levels of

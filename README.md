@@ -96,20 +96,20 @@ gh attestation verify symcut-x86_64-unknown-linux-musl.tar.xz --repo solokern/sy
 |---|---|
 | `symcut outline <path...>` | Signatures, attributes, fields and line ranges of files or directories |
 | `symcut slice <file> <symbol>` | The source of one definition, `open` or `Store.open`, with its comment |
-| `symcut refs <symbol>` | Each use of a name, by file, with the definition around it |
+| `symcut refs <symbol> [path...]` | Each use of a name, by file, with the definition around it. Everywhere, or only in these files and directories |
 | `symcut config --show` | The settings in force and where each comes from |
 | `symcut agent-guide` | Instructions for `AGENTS.md`, `CLAUDE.md` or `.cursorrules` |
 | `symcut --schema` | The JSON Schema of `--json` output |
 
 | Option | For | Does |
 |---|---|---|
-| `--root <dir>` | outline, slice, refs, config | Starts paths here and refuses everything outside |
+| `--root <dir>` | outline, slice, refs, config | Starts paths here and refuses everything outside. The current directory by default |
 | `--json` | outline, slice, refs, config | Prints JSON with `"schema_version": 1` ([schema](schemas/v1.output.schema.json)) |
 | `--preset <name>` | outline, slice, refs, config | `default`, `strict`, `ios`, `web`, `rust` or `python` |
 | `--budget <tokens>` | outline | Fits the output into about this many tokens, folding fields and deep levels first |
 | `--depth <n>`, `--max-lines <n>` | outline | Limit nesting and lines |
 | `--lang <lang,...>` | outline, refs | Only these languages |
-| `--lang <lang>` | outline, slice | The language of a file whose extension says nothing: `bin/deploy --lang shell` |
+| `--lang <lang>` | outline, slice, refs | The language of a file whose extension says nothing: `bin/deploy --lang shell` |
 | `--context <n>` | slice | Adds lines before and after |
 | `--max <n>` | refs | Limits the number of references |
 
@@ -124,7 +124,7 @@ with suggestions, as in `similar: InventoryStore.reserve (82-103)`.
 | 0 | Done |
 | 1 | No such file or symbol, or the file cannot be read |
 | 2 | Wrong usage, an unknown language, or a file that is not text |
-| 3 | Refused: a secret, a path outside `--root`, a file over the size limit, or a bad config |
+| 3 | Refused: a secret, a symlink, a path outside the root, a file over the size limit, or a bad config |
 
 ## Languages
 
@@ -152,16 +152,18 @@ instead of bodies, usually for a small fraction of the tokens.
 1. `symcut outline <path...>` shows what files or directories define. Start here.
 2. `symcut slice <file> <symbol>` prints one definition. Qualify the name when needed:
    `Store.open`.
-3. `symcut refs <symbol> --root <dir>` shows each use and the definition around it.
+3. `symcut refs <symbol> [path...]` shows each use and the definition around it. Without a path
+   it searches everything below the current directory.
 
 - Line numbers are 1-based and match the file, so `40-58` can go straight to an editor.
 - `(+3)` means three nested definitions are folded. Raise `--depth`, or slice the symbol.
 - Large directory: add `--budget 2000` to cap the output at about 2000 tokens.
 - Only one language: add `--lang ts`. A file without an extension needs it too: `--lang shell`.
+- Paths cannot leave the current directory. For another project: add `--root <dir>`.
 - To process the output in a program: add `--json`.
 - Read the whole file only when you need most of it, or for formats symcut does not know.
 - Exit codes: 0 ok, 1 not found, 2 bad usage, 3 refused by policy. After a 3, do not open the
-  file another way: it is a secret, or it is outside the allowed root.
+  file another way: it is a secret, a symlink, or outside the allowed root.
 ````
 
 ## Benchmarks
@@ -172,26 +174,26 @@ and its test fixtures.
 <!-- bench:start -->
 | Question | Command | Lines | Bytes | Tokens | Median ms | Saved |
 |---|---|--:|--:|--:|--:|--:|
-| What does this library define? | `find src -name '*.rs' -exec cat {} +` | 5,897 | 205,899 | 51,475 | 7.6 |  |
-|  | `symcut outline src` | 398 | 22,669 | 5,668 | 10.9 | **89%** |
-| The same, in 1,000 tokens | `find src -name '*.rs' -exec cat {} +` | 5,897 | 205,899 | 51,475 | 7.6 |  |
-|  | `symcut outline src --budget 1000` | 57 | 2,603 | 651 | 10.8 | **99%** |
-| What is in this Rust file? | `cat workspace.rs` | 372 | 12,440 | 3,110 | 4.6 |  |
-|  | `symcut outline workspace.rs` | 35 | 1,744 | 436 | 6.4 | **86%** |
-| How does this method work? | `cat workspace.rs` | 372 | 12,440 | 3,110 | 4.5 |  |
-|  | `symcut slice workspace.rs Workspace.resolve` | 68 | 2,867 | 717 | 6.5 | **77%** |
-| Which functions use this type? | `grep -rlw Skipped . \| xargs cat` | 1,118 | 38,330 | 9,583 | 8.4 |  |
-|  | `symcut refs Skipped` | 17 | 680 | 170 | 7.7 | **98%** |
-| Which lines mention this type? | `grep -rnw Skipped .` | 11 | 645 | 162 | 6.4 |  |
-|  | `symcut refs Skipped` | 17 | 680 | 170 | 7.7 | **-5%** |
+| What does this library define? | `find src -name '*.rs' -exec cat {} +` | 6,039 | 211,871 | 52,968 | 7.7 |  |
+|  | `symcut outline src` | 400 | 22,873 | 5,719 | 11.3 | **89%** |
+| The same, in 1,000 tokens | `find src -name '*.rs' -exec cat {} +` | 6,039 | 211,871 | 52,968 | 7.7 |  |
+|  | `symcut outline src --budget 1000` | 57 | 2,574 | 644 | 11.4 | **99%** |
+| What is in this Rust file? | `cat workspace.rs` | 422 | 14,611 | 3,653 | 4.6 |  |
+|  | `symcut outline workspace.rs` | 37 | 1,917 | 480 | 6.6 | **87%** |
+| How does this method work? | `cat workspace.rs` | 422 | 14,611 | 3,653 | 4.6 |  |
+|  | `symcut slice workspace.rs Workspace.resolve` | 69 | 2,932 | 733 | 6.6 | **80%** |
+| Which functions use this type? | `grep -rlw Skipped . \| xargs cat` | 1,171 | 40,390 | 10,098 | 8.5 |  |
+|  | `symcut refs Skipped` | 20 | 897 | 225 | 7.8 | **98%** |
+| Which lines mention this type? | `grep -rnw Skipped .` | 13 | 853 | 214 | 6.4 |  |
+|  | `symcut refs Skipped` | 20 | 897 | 225 | 7.8 | **-5%** |
 | What is in this Swift file? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 4.6 |  |
-|  | `symcut outline InventoryStore.swift` | 40 | 1,977 | 495 | 6.7 | **55%** |
-| How does this method work? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 4.6 |  |
+|  | `symcut outline InventoryStore.swift` | 40 | 1,977 | 495 | 6.8 | **55%** |
+| How does this method work? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 4.7 |  |
 |  | `symcut slice InventoryStore.swift InventoryStore.reserve` | 23 | 866 | 217 | 6.7 | **80%** |
-| What is in this TypeScript file? | `cat api-client.ts` | 143 | 4,333 | 1,084 | 4.5 |  |
+| What is in this TypeScript file? | `cat api-client.ts` | 143 | 4,333 | 1,084 | 4.6 |  |
 |  | `symcut outline api-client.ts` | 44 | 2,047 | 512 | 6.1 | **53%** |
-| What is in this Go file? | `cat scheduler.go` | 178 | 3,533 | 884 | 4.5 |  |
-|  | `symcut outline scheduler.go` | 41 | 1,483 | 371 | 5.9 | **58%** |
+| What is in this Go file? | `cat scheduler.go` | 178 | 3,533 | 884 | 4.6 |  |
+|  | `symcut outline scheduler.go` | 41 | 1,483 | 371 | 6.0 | **58%** |
 | What is in this Python file? | `cat pipeline.py` | 129 | 3,755 | 939 | 4.5 |  |
 |  | `symcut outline pipeline.py` | 28 | 1,330 | 333 | 5.9 | **65%** |
 
@@ -251,7 +253,10 @@ option, config file or preset can lower:
 - **Secrets are refused.** `.env*`, `.ssh`, `.aws`, `*.pem`, `*.key`, `credentials.json` and
   [more](SECURITY.md#the-security-floor) are never opened. Below the root,
   names with `secret` or `credential` in them are refused too, unless the file is source code.
-- **`--root` is a boundary.** Neither `..` nor a symlink leads out of it.
+- **The root is a boundary.** That is `--root`, or the current directory without it. `..` does not lead
+  out, and a symlink is refused wherever it leads.
+- **Agents can work in their worktrees.** `.claude`, `.codex` and `.gemini` are refused, except for
+  what is inside `.claude/worktrees/<name>/` and the like, where the same rules hold as anywhere.
 - **One guarded read.** Each file is opened once, without following links, and must be a regular
   file within the size limit.
 

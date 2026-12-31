@@ -192,6 +192,7 @@ fn config(f: &mut Formatter<'_>, document: &ConfigDocument) -> fmt::Result {
     }
     let floor = &document.security_floor;
     writeln!(f, "always denied: {}", floor.always_denied.join(" "))?;
+    writeln!(f, "except below: {}", floor.except_below.join(" "))?;
     writeln!(
         f,
         "denied unless source code: {}",

@@ -5,48 +5,11 @@
     reason = "a test should stop at the first surprise"
 )]
 
-use std::{
-    fs,
-    os::unix::fs::symlink,
-    path::{Path, PathBuf},
-};
+mod common;
+
+use common::{LEAK, Project, slice};
+use std::{fs, os::unix::fs::symlink};
 use symcut_core::{LocalRules, Policy, Workspace};
-use tempfile::TempDir;
-
-const LEAK: &str = "fn hunter2() {}\n";
-
-struct Project(TempDir);
-
-impl Project {
-    fn new(files: &[&str]) -> Self {
-        let project = Self(tempfile::tempdir().unwrap());
-        for file in files {
-            project.write(file, LEAK);
-        }
-        project
-    }
-
-    fn write(&self, file: &str, text: &str) {
-        let path = self.path(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
-    fn path(&self, file: &str) -> PathBuf {
-        self.0.path().join(file)
-    }
-
-    fn open(&self, root: &str) -> Workspace {
-        Workspace::open(Some(&self.path(root)), Policy::default()).unwrap()
-    }
-}
-
-/// The error code of a slice, or `OK`.
-fn slice(workspace: &Workspace, path: impl AsRef<Path>) -> &'static str {
-    workspace
-        .slice(path, "hunter2", None, 0)
-        .map_or_else(|e| e.code(), |_| "OK")
-}
 
 #[test]
 fn tier_one_is_refused_for_every_extension_and_letter_case() {
@@ -89,6 +52,7 @@ fn tier_one_is_refused_for_every_extension_and_letter_case() {
         ".codex/a.rs",
         ".kube/a.rs",
         ".claude/a.rs",
+        ".gemini/a.rs",
         ".claude.json",
         ".claude.json.backup",
         ".pgpass",
@@ -208,26 +172,36 @@ fn nothing_outside_the_root_is_reachable() {
     symlink(project.path(".env"), project.path("in/env.rs")).unwrap();
     symlink(project.path("db-secrets.yaml"), project.path("in/plain.rs")).unwrap();
     symlink(project.path("in/a.rs"), project.path("in/inside.rs")).unwrap();
+    symlink(project.path("gone.rs"), project.path("in/broken.rs")).unwrap();
     let workspace = project.open("in");
     for (path, code) in [
         ("a.rs", "OK"),
-        ("inside.rs", "OK"),
         ("./b/../a.rs", "NOT_FOUND"),
         ("../out.rs", "OUTSIDE_ROOT"),
         ("../missing.rs", "OUTSIDE_ROOT"),
         ("../in/../out.rs", "OUTSIDE_ROOT"),
-        ("link.rs", "OUTSIDE_ROOT"),
-        ("dir/b.rs", "OUTSIDE_ROOT"),
-        ("dir", "OUTSIDE_ROOT"),
-        ("env.rs", "SECRET_DENIED"),
+        // Wherever a link leads, and whether or not something is there.
+        ("link.rs", "SYMLINK_REFUSED"),
+        ("inside.rs", "SYMLINK_REFUSED"),
+        ("env.rs", "SYMLINK_REFUSED"),
+        ("broken.rs", "SYMLINK_REFUSED"),
+        ("dir", "SYMLINK_REFUSED"),
+        ("dir/b.rs", "SYMLINK_REFUSED"),
+        ("dir/missing.rs", "SYMLINK_REFUSED"),
+        ("dir/../in/a.rs", "SYMLINK_REFUSED"),
         ("/etc/hosts", "OUTSIDE_ROOT"),
         ("/etc/no-such-file", "OUTSIDE_ROOT"),
         // Existing or not, and whatever the name says about secrets.
         ("../db-secrets.yaml", "OUTSIDE_ROOT"),
         ("../no-secrets.yaml", "OUTSIDE_ROOT"),
-        ("dir/missing.rs", "OUTSIDE_ROOT"),
     ] {
         assert_eq!(slice(&workspace, path), code, "{path}");
+        let outline = workspace.outline(&[path], &[]);
+        let refs = workspace.refs_in("hunter2", &[path], &[]).unwrap();
+        for errors in [outline.errors, refs.errors] {
+            let found = errors.first().map_or("OK", |e| e.code());
+            assert_eq!(found, code, "{path}");
+        }
     }
     let walked = workspace.outline(&["."], &[]);
     assert_eq!(
@@ -236,21 +210,41 @@ fn nothing_outside_the_root_is_reachable() {
         "links are not followed: {:?}",
         walked.files
     );
-    assert_eq!(walked.skipped.symlinks, 5, "a link to a directory counts");
+    assert_eq!(walked.skipped.symlinks, 6, "a link to a directory counts");
 }
 
 #[test]
 fn another_name_for_the_root_is_not_outside() {
-    let project = Project::new(&["in/a.rs", "b.rs"]);
+    let project = Project::new(&["in/a.rs", "in/sub/a.rs", "b.rs"]);
     symlink(project.path("in"), project.path("alias")).unwrap();
+    symlink(project.path("in/sub"), project.path("side-door")).unwrap();
+    symlink(project.path("in"), project.path("in/loop")).unwrap();
     let workspace = project.open("in");
     for (path, code) in [
         ("alias/a.rs", "OK"),
         ("alias/missing.rs", "NOT_FOUND"),
+        ("alias/loop/a.rs", "SYMLINK_REFUSED"),
+        ("in/loop/a.rs", "SYMLINK_REFUSED"),
+        ("side-door/a.rs", "SYMLINK_REFUSED"),
         ("b.rs", "OUTSIDE_ROOT"),
         ("missing.rs", "OUTSIDE_ROOT"),
     ] {
         assert_eq!(slice(&workspace, project.path(path)), code, "{path}");
+    }
+}
+
+#[test]
+fn without_a_root_the_current_directory_is_the_boundary() {
+    // Tests run in the directory of their package.
+    let workspace = Workspace::open(None, Policy::default()).unwrap();
+    for (path, code) in [
+        ("src/lib.rs", "SYMBOL_NOT_FOUND"),
+        ("../symcut-cli/src/main.rs", "OUTSIDE_ROOT"),
+        ("../symcut-cli/src/missing.rs", "OUTSIDE_ROOT"),
+        ("../symcut-core/src/lib.rs", "SYMBOL_NOT_FOUND"),
+        ("/etc/hosts", "OUTSIDE_ROOT"),
+    ] {
+        assert_eq!(slice(&workspace, path), code, "{path}");
     }
 }
 

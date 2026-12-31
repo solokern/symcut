@@ -397,6 +397,13 @@
       "description": "`symcut refs`",
       "type": "object",
       "properties": {
+        "errors": {
+          "description": "Paths that could not be searched.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Problem"
+          }
+        },
         "files": {
           "description": "Files that define the symbol come first.",
           "type": "array",
@@ -439,7 +446,8 @@
         "omitted",
         "scanned",
         "files",
-        "skipped"
+        "skipped",
+        "errors"
       ]
     },
     "RefsFile": {
@@ -505,10 +513,18 @@
           "items": {
             "type": "string"
           }
+        },
+        "except_below": {
+          "description": "Worktrees of coding agents. The directories around them are refused, and names below them\nare judged as anywhere else.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
         "always_denied",
+        "except_below",
         "denied_unless_source"
       ]
     },

@@ -9,6 +9,7 @@ mod preset;
 
 pub(crate) use preset::Preset;
 
+use crate::output::SecurityFloor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use std::{fmt, num::NonZeroUsize, path::Path};
@@ -245,13 +246,15 @@ impl<'a> Layer<'a> {
     }
 }
 
-/// The built-in denylist as globs: always denied, and denied unless source code.
-pub(crate) fn security_floor() -> (Vec<String>, Vec<String>) {
+/// The built-in denylist as globs.
+pub(crate) fn security_floor() -> SecurityFloor {
     let globs = |rules: &[denylist::Rule]| rules.iter().map(ToString::to_string).collect();
-    (
-        globs(denylist::ALWAYS_DENIED),
-        globs(denylist::DENIED_UNLESS_SOURCE),
-    )
+    let worktrees = denylist::WORKTREE_PARENTS.iter();
+    SecurityFloor {
+        always_denied: globs(denylist::ALWAYS_DENIED),
+        except_below: worktrees.map(|parent| format!("{parent}/*/")).collect(),
+        denied_unless_source: globs(denylist::DENIED_UNLESS_SOURCE),
+    }
 }
 
 #[expect(

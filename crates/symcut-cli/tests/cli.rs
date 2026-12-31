@@ -141,6 +141,31 @@ src/z.rs
 }
 
 #[test]
+fn refs_take_paths_like_outline() {
+    let project = store();
+    project.write("lib/z.rs", "fn f() { Store::open(); }\n");
+    let everything = project.run(&["refs", "Store"]);
+    assert_eq!(everything.code, 0);
+    for (args, found) in [
+        (&["."][..], "4 found, 2 files searched\n"),
+        (&["./"], "4 found, 2 files searched\n"),
+        (&["src", "lib"], "4 found, 2 files searched\n"),
+        (&["src/"], "3 found, 1 files searched\n"),
+        (&["src/store.rs"], "3 found, 1 files searched\n"),
+        (&["lib/z.rs", "--root", "."], "1 found, 1 files searched\n"),
+    ] {
+        let run = project.run(&[&["refs", "Store"], args].concat());
+        assert_eq!((run.code, run.err.as_str()), (0, ""), "{args:?}");
+        assert!(run.out.ends_with(found), "{args:?}: {}", run.out);
+        assert!(found.starts_with('4') <= (run.out == everything.out));
+    }
+    let run = project.run(&["refs", "Store", "gone", "src", "--json"]);
+    assert_eq!((run.code, &run.json()["total"]), (1, &3.into()));
+    assert_eq!(run.json()["errors"][0]["code"], "NOT_FOUND");
+    assert_eq!(run.err, "symcut: NOT_FOUND: gone does not exist\n");
+}
+
+#[test]
 fn exit_codes_are_stable() {
     let project = store();
     project.write("notes.md", "");
@@ -164,11 +189,17 @@ fn exit_codes_are_stable() {
         (&["outline", "notes.md"], 2),
         (&["slice", "src", "Store"], 2),
         (&["refs", "two words"], 2),
+        (&["refs", "Store", "gone.rs"], 1),
+        (&["refs", "Store", "notes.md"], 2),
+        (&["refs", "Store", ".env"], 3),
+        (&["refs", "Store", "src", "../x.rs"], 3),
         (&["config"], 2),
         (&["--schema", "outline", "src"], 2),
         (&["outline", ".env"], 3),
         (&["slice", "secrets/config.yaml", "x"], 3),
         (&["outline", "../x.rs", "--root", "."], 3),
+        (&["outline", "../x.rs"], 3),
+        (&["slice", "/etc/hosts", "x", "--lang", "shell"], 3),
         (&["outline", "gone.rs", ".env", "src"], 3),
     ] {
         let run = project.run(args);

@@ -21,8 +21,8 @@
 //! # Security
 //!
 //! Paths often come from a language model, and repositories from strangers. Every path is
-//! checked against a [denylist] that no option can relax, confined to a root when one
-//! is given, and read through one hardened function, [`read_regular_file`].
+//! checked against a [denylist] that no option can relax, confined to the workspace directory
+//! without following symlinks, and read through one hardened function, [`read_regular_file`].
 
 #![forbid(unsafe_code)]
 
@@ -42,6 +42,7 @@ mod parallel;
 mod policy;
 mod reader;
 mod refs;
+mod select;
 mod similar;
 mod slice;
 mod symbol;

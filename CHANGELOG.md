@@ -16,7 +16,11 @@ First release.
 - Suggestions with line ranges when `slice` does not find a name
 - Layered TOML configuration and six presets. A `.symcut.toml` counts for its directory wherever symcut is
   started
-- A built-in list of secret files that cannot be switched off, and `--root` confinement
+- `refs` searches the whole root or only the files and directories it is given
+- A built-in list of secret files that cannot be switched off. Worktrees that agents keep in
+  `.claude/worktrees/`, `.codex/worktrees/` and `.gemini/worktrees/` are readable, the rest of those
+  directories is not
+- Confinement to `--root`, or to the current directory without it. Symlinks are never followed
 - Bounded work on hostile input: a file made to hang the parser takes milliseconds
 - `agent-guide` prints instructions for coding agents
 - `symcut-core`, the same as a library

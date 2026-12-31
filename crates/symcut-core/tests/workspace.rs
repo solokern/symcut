@@ -223,3 +223,38 @@ fn refs_tell_definitions_uses_and_mentions_apart() {
         "INVALID_SYMBOL"
     );
 }
+
+#[test]
+fn refs_can_be_narrowed_to_paths() {
+    let (_dir, workspace) = project(&[
+        ("src/a.rs", "fn load() {}\n"),
+        ("src/b.rs", "fn b() { load() }\n"),
+        ("lib/c.rs", "fn c() { load() }\n"),
+        ("lib/other.rs", "fn other() {}\n"),
+        ("run", "load\n"),
+        ("large.rs", "fn too_large_to_read() { load() }\n"),
+    ]);
+    let workspace = workspace.with_policy(Policy::default().max_file_bytes(20));
+    let search = |paths: &[&str], languages: &[Language]| {
+        let report = workspace.refs_in("load", paths, languages).unwrap();
+        let files: Vec<_> = report.files.into_iter().map(|f| f.path).collect();
+        let errors: Vec<_> = report.errors.iter().map(Error::code).collect();
+        (files.join(" "), report.scanned, errors)
+    };
+    let everything = search(&["."], &[]);
+    assert_eq!(everything, ("src/a.rs lib/c.rs src/b.rs".into(), 4, vec![]));
+    assert_eq!(search(&["src"], &[]).0, "src/a.rs src/b.rs");
+    assert_eq!(search(&["lib/c.rs"], &[]), ("lib/c.rs".into(), 1, vec![]));
+    // A file counts once, however often it is covered.
+    assert_eq!(search(&["src/b.rs", ".", "src"], &[]).1, 4);
+    // A bad path is reported, and does not hide the others.
+    assert_eq!(
+        search(&["gone", "src/b.rs", "run", "large.rs"], &[]),
+        (
+            "src/b.rs".into(),
+            1,
+            vec!["NOT_FOUND", "UNKNOWN_LANGUAGE", "TOO_LARGE"]
+        )
+    );
+    assert_eq!(search(&["run"], &[Language::Shell]).0, "run");
+}

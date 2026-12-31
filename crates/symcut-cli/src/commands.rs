@@ -6,7 +6,7 @@ use crate::{
     fit::{self, Form, Space},
     output::{
         ConfigDocument, Document, ErrorDocument, Location, OutlineDocument, Problem, RefsDocument,
-        RefsFile, RefsLine, SchemaVersion, SecurityFloor, SliceDocument, SliceMatch,
+        RefsFile, RefsLine, SchemaVersion, SliceDocument, SliceMatch,
     },
 };
 use std::num::NonZeroUsize;
@@ -32,6 +32,7 @@ impl From<&Error> for Exit {
             Error::SecretDenied { .. }
             | Error::PolicyDenied { .. }
             | Error::OutsideRoot { .. }
+            | Error::SymlinkRefused { .. }
             | Error::InvalidRules { .. }
             | Error::TooLarge { .. } => Self::Refused,
             _ => Self::Usage,
@@ -61,6 +62,11 @@ impl Reply {
 pub(crate) struct Failure {
     problem: Problem,
     exit: Exit,
+}
+
+/// The worst way in which any path failed, or `otherwise`.
+fn worst(errors: &[Error], otherwise: Exit) -> Exit {
+    errors.iter().map(Exit::from).max().unwrap_or(otherwise)
 }
 
 impl From<Error> for Failure {
@@ -107,12 +113,7 @@ pub(crate) fn outline(args: &args::Outline) -> Attempt {
     let (workspace, config) = open(&args.common, args.limits())?;
     let report = workspace.outline(&args.paths, &args.lang);
     let mut problems: Vec<Problem> = report.errors.iter().map(Problem::from).collect();
-    let mut exit = report
-        .errors
-        .iter()
-        .map(Exit::from)
-        .max()
-        .unwrap_or(Exit::Ok);
+    let mut exit = worst(&report.errors, Exit::Ok);
     if report.files.is_empty() && problems.is_empty() {
         let message = "no source files here".to_owned();
         problems.push(Problem::new("NOT_FOUND", message));
@@ -171,8 +172,11 @@ fn slice_match(slice: Slice) -> SliceMatch {
 
 pub(crate) fn refs(args: &args::Refs) -> Attempt {
     let (workspace, config) = open(&args.common, args.limits())?;
-    let report = workspace.refs(&args.symbol, &args.lang)?;
+    let report = workspace.refs_in(&args.symbol, &args.paths, &args.lang)?;
     let total = report.total();
+    let found = if total == 0 { Exit::NotFound } else { Exit::Ok };
+    let exit = worst(&report.errors, found);
+    let problems: Vec<Problem> = report.errors.iter().map(Problem::from).collect();
     let max = config.limits.max_refs.value;
     let mut left = max;
     let mut files = Vec::new();
@@ -191,11 +195,11 @@ pub(crate) fn refs(args: &args::Refs) -> Attempt {
         scanned: report.scanned,
         files,
         skipped: report.skipped.into(),
+        errors: problems.clone(),
     });
-    let exit = if total == 0 { Exit::NotFound } else { Exit::Ok };
     Ok(Reply {
         document,
-        problems: Vec::new(),
+        problems,
         exit,
     })
 }
@@ -211,16 +215,12 @@ fn refs_line(found: symcut_core::Reference) -> RefsLine {
 
 pub(crate) fn config(args: &args::Config) -> Attempt {
     let (_, config) = open(&args.common, Limits::default())?;
-    let (always_denied, denied_unless_source) = config::security_floor();
     Ok(Reply::ok(Document::Config(ConfigDocument {
         schema_version: SchemaVersion,
         files: config.files,
         limits: config.limits,
         ignore: config.ignore,
         deny: config.deny,
-        security_floor: SecurityFloor {
-            always_denied,
-            denied_unless_source,
-        },
+        security_floor: config::security_floor(),
     })))
 }

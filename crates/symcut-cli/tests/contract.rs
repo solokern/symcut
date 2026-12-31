@@ -51,6 +51,7 @@ fn every_document_matches_the_schema() {
         &["slice", "a.rs", "gone"],
         &["slice", "a.rs", "AA"],
         &["refs", "A", "--max", "1"],
+        &["refs", "A", "a.rs", ".env"],
         &["config", "--show", "--preset", "strict"],
     ] {
         let json = project.run(&[args, &["--json"]].concat()).json();
@@ -71,7 +72,7 @@ fn the_documentation_lists_the_whole_security_floor() {
         .run(&["config", "--show", "--json"])
         .json();
     let security = read("SECURITY.md");
-    for tier in ["always_denied", "denied_unless_source"] {
+    for tier in ["always_denied", "except_below", "denied_unless_source"] {
         for rule in config["security_floor"][tier].as_array().unwrap() {
             let rule = rule.as_str().unwrap();
             assert!(

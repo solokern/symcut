@@ -1,9 +1,9 @@
 //! `outline`: signatures and line ranges, without bodies.
 
 use crate::{
-    Error, Language, Skipped, SourceOutline, Workspace, extract, parallel, walk, workspace::Target,
+    Error, Language, Skipped, SourceOutline, Workspace, extract, parallel, select::Selection,
 };
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
 use tree_sitter::Parser;
 
 /// The outline of one file.
@@ -50,17 +50,16 @@ impl Workspace {
     /// ```
     #[must_use]
     pub fn outline<P: AsRef<Path>>(&self, paths: &[P], languages: &[Language]) -> OutlineReport {
-        let mut report = OutlineReport::default();
-        let mut jobs = Vec::new();
-        for path in paths {
-            match self.jobs(path.as_ref(), languages, &mut report.skipped) {
-                Ok(found) => jobs.extend(found),
-                Err(e) => report.errors.push(e),
-            }
-        }
-        let mut seen = HashSet::new();
-        jobs.retain(|job| seen.insert(job.target.path.clone()));
-
+        let Selection {
+            jobs,
+            skipped,
+            errors,
+        } = self.select(paths, languages);
+        let mut report = OutlineReport {
+            skipped,
+            errors,
+            ..OutlineReport::default()
+        };
         let results = parallel::map(&jobs, Parser::new, |parser, job| {
             let source = self.read(&job.target)?;
             Ok::<_, Error>(extract::parse(parser, job.language, &source).0)
@@ -78,47 +77,4 @@ impl Workspace {
         }
         report
     }
-
-    fn jobs(
-        &self,
-        path: &Path,
-        languages: &[Language],
-        skipped: &mut Skipped,
-    ) -> Result<Vec<Job>, Error> {
-        let target = self.resolve(path)?;
-        if target.is_dir {
-            let (files, left_out) = walk::source_files(self, &target, languages)?;
-            skipped.add(left_out);
-            let job = |target: Target| {
-                Some(Job {
-                    language: target.language()?,
-                    target,
-                    named: false,
-                })
-            };
-            return Ok(files.into_iter().filter_map(job).collect());
-        }
-        let assumed = match languages {
-            [only] => Some(*only),
-            _ => None,
-        };
-        let language = target
-            .language()
-            .or(assumed)
-            .ok_or_else(|| Error::UnknownLanguage {
-                path: target.shown.clone(),
-            })?;
-        Ok(vec![Job {
-            target,
-            language,
-            named: true,
-        }])
-    }
-}
-
-struct Job {
-    target: Target,
-    language: Language,
-    /// Named by the caller, so a failure is worth reporting.
-    named: bool,
 }

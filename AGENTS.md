@@ -15,7 +15,7 @@ scripts/check-hygiene.sh
 ## Rules
 
 - Never weaken the denylist, `--root` or the guarded read to make something work. New behavior there
-  needs a test in `crates/symcut-core/tests/security.rs`.
+  needs a test in `crates/symcut-core/tests/security.rs`, or `worktrees.rs` next to it.
 - Files are opened in `reader.rs` and nowhere else.
 - The library returns errors. It does not print, exit or panic.
 - `.rs` files stay at or under 500 lines.

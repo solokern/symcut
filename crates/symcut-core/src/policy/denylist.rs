@@ -62,6 +62,7 @@ pub const ALWAYS_DENIED: &[Rule] = &[
     Rule::Exact(".git"),
     Rule::Exact(".codex"),
     Rule::Exact(".claude"),
+    Rule::Exact(".gemini"),
     Rule::Prefix(".claude.json"),
     Rule::Exact(".kube"),
     Rule::Exact(".docker"),
@@ -115,7 +116,14 @@ pub const ALWAYS_DENIED: &[Rule] = &[
 /// `my-secrets.yaml` and `secrets/deploy.sh` are not.
 pub const DENIED_UNLESS_SOURCE: &[Rule] = &[Rule::Contains("secret"), Rule::Contains("credential")];
 
-/// True for a name that no part of a path may have.
+/// Where coding agents keep worktrees, next to their logins. The way into one, as in
+/// `.claude/worktrees/<name>/src`, is the only exception to tier 1. Names from `<name>` on are
+/// judged as anywhere else, and so is everything beside these directories.
+pub const WORKTREE_PARENTS: &[&str] =
+    &[".claude/worktrees", ".codex/worktrees", ".gemini/worktrees"];
+
+/// True for a name that no part of a path may have, except on the way into one of the
+/// [`WORKTREE_PARENTS`].
 #[must_use]
 pub fn is_always_denied(name: &str) -> bool {
     matches_any(ALWAYS_DENIED, None, name)
@@ -126,6 +134,12 @@ pub fn is_always_denied(name: &str) -> bool {
 #[must_use]
 pub fn is_always_denied_in(directory: &str, name: &str) -> bool {
     matches_any(ALWAYS_DENIED, Some(directory), name)
+}
+
+/// True for a directory in [`WORKTREE_PARENTS`]. Spelled exactly: an exception is not guessed at.
+pub(crate) fn is_worktree_parent(directory: &str, name: &str) -> bool {
+    let mut parents = WORKTREE_PARENTS.iter();
+    parents.any(|parent| parent.split_once('/') == Some((directory, name)))
 }
 
 /// True for a name that rules out everything but source code at or below it.
@@ -185,6 +199,8 @@ mod tests {
             ".git",
             ".codex",
             ".claude",
+            ".gemini",
+            ".Gemini",
             ".claude.json",
             ".Claude.json.backup",
             ".kube",
@@ -250,6 +266,8 @@ mod tests {
             "author.json",
             "straße.rs",
             "claude.rs",
+            "gemini.ts",
+            ".geminiignore",
             "netrc.go",
             "tfstate.go",
             "tfvars.py",
@@ -266,6 +284,19 @@ mod tests {
         assert!(!is_always_denied_in("ansible", "hosts.yml"));
         assert!(!is_always_denied_in("gh", "hosts.go"));
         assert!(is_always_denied_in("anywhere", ".env"));
+    }
+
+    #[test]
+    fn worktrees_are_an_exception_in_one_spelling_only() {
+        for home in [".claude", ".codex", ".gemini"] {
+            assert!(is_always_denied(home));
+            assert!(is_worktree_parent(home, "worktrees"), "{home}");
+            assert!(!is_worktree_parent(home, "Worktrees"), "{home}");
+            assert!(!is_worktree_parent(home, "worktree"), "{home}");
+        }
+        assert!(!is_worktree_parent(".Claude", "worktrees"));
+        assert!(!is_worktree_parent(".ssh", "worktrees"));
+        assert!(!is_worktree_parent("", "worktrees"));
     }
 
     #[test]

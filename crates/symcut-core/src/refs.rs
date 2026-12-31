@@ -3,11 +3,12 @@
 use crate::{
     Error, Language, Result, Skipped, SourceOutline, Symbol, Workspace,
     extract::{self, GIANT_LINE_BYTES},
-    parallel, text, walk,
-    workspace::Target,
+    parallel,
+    select::{Job, Selection},
+    text,
 };
 use memchr::memmem::Finder;
-use std::{collections::HashSet, ops::Range, ptr};
+use std::{collections::HashSet, ops::Range, path::Path, ptr};
 use tree_sitter::{Parser, Tree};
 
 const LINE_CHARS: usize = 140;
@@ -83,15 +84,17 @@ pub struct FileRefs {
 }
 
 /// Every mention of a name.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct RefsReport {
     /// Files that define the name, then files that use it, then files that only mention it.
     pub files: Vec<FileRefs>,
     /// Files that were searched.
     pub scanned: usize,
-    /// What the walk left out.
+    /// What directory walks left out.
     pub skipped: Skipped,
+    /// Paths that could not be searched. The others still were.
+    pub errors: Vec<Error>,
 }
 
 impl RefsReport {
@@ -103,8 +106,8 @@ impl RefsReport {
 }
 
 impl Workspace {
-    /// Finds whole-word mentions of `symbol` in source files. `languages` narrows the search;
-    /// empty means every language.
+    /// Finds whole-word mentions of `symbol` in the source files of the workspace. `languages`
+    /// narrows the search; empty means every language.
     ///
     /// Names are matched as text and explained with the syntax tree. Two unrelated definitions
     /// with one name are not told apart. On lines of 64 KiB or more, as in minified bundles, a
@@ -125,9 +128,27 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidSymbol`] when `symbol` is empty or holds white space, and
+    /// [`Error::InvalidSymbol`] when `symbol` is empty or holds white space,
+    /// [`Error::PolicyDenied`] when a pattern covers the whole workspace, and
     /// [`Error::InvalidRules`] for a directory whose own rules cannot be read.
     pub fn refs(&self, symbol: &str, languages: &[Language]) -> Result<RefsReport> {
+        let mut report = self.refs_in(symbol, &["."], languages)?;
+        report.errors.pop().map_or(Ok(report), Err)
+    }
+
+    /// Like [`refs`](Workspace::refs), but only in these files and directories. They are taken as
+    /// [`outline`](Workspace::outline) takes them: a single language also tells how to read a
+    /// named file whose extension says nothing, and a bad path does not stop the others.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidSymbol`] when `symbol` is empty or holds white space.
+    pub fn refs_in<P: AsRef<Path>>(
+        &self,
+        symbol: &str,
+        paths: &[P],
+        languages: &[Language],
+    ) -> Result<RefsReport> {
         if symbol.is_empty() || symbol.contains(char::is_whitespace) {
             return Err(Error::InvalidSymbol {
                 symbol: symbol.to_owned(),
@@ -137,25 +158,32 @@ impl Workspace {
             finder: Finder::new(symbol),
             name: symbol,
         };
-        let (targets, skipped) = walk::source_files(self, &self.top(), languages)?;
+        let Selection {
+            jobs,
+            skipped,
+            errors,
+        } = self.select(paths, languages);
         let mut report = RefsReport {
             skipped,
+            errors,
             ..RefsReport::default()
         };
-        let results = parallel::map(&targets, Parser::new, |parser, t| {
-            self.search(parser, t, &needle)
+        let results = parallel::map(&jobs, Parser::new, |parser, job| {
+            self.search(parser, job, &needle)
         });
-        for (target, result) in targets.into_iter().zip(results) {
-            let Ok(refs) = result else {
-                report.skipped.unreadable += 1;
-                continue;
-            };
-            report.scanned += 1;
-            if !refs.is_empty() {
-                report.files.push(FileRefs {
-                    path: target.shown,
-                    refs,
-                });
+        for (job, result) in jobs.into_iter().zip(results) {
+            match result {
+                Ok(refs) => {
+                    report.scanned += 1;
+                    if !refs.is_empty() {
+                        report.files.push(FileRefs {
+                            path: job.target.shown,
+                            refs,
+                        });
+                    }
+                }
+                Err(e) if job.named => report.errors.push(e),
+                Err(_) => report.skipped.unreadable += 1,
             }
         }
         let best = |file: &FileRefs| file.refs.iter().map(|r| r.kind).min();
@@ -166,14 +194,11 @@ impl Workspace {
     fn search(
         &self,
         parser: &mut Parser,
-        target: &Target,
+        job: &Job,
         needle: &Needle<'_>,
     ) -> Result<Vec<Reference>> {
-        let source = self.read(target)?;
-        let Some(language) = target.language() else {
-            return Ok(Vec::new());
-        };
-        let hits = needle.hits(&source, language.is_ecma());
+        let source = self.read(&job.target)?;
+        let hits = needle.hits(&source, job.language.is_ecma());
         if hits.is_empty() {
             return Ok(Vec::new());
         }
@@ -181,7 +206,7 @@ impl Workspace {
         let numbers: Vec<usize> = lines.iter().map(|line| line.number).collect();
         let is_worth_parsing = lines.iter().any(|line| !line.is_giant());
         let (outline, tree) = if is_worth_parsing {
-            extract::parse(parser, language, &source)
+            extract::parse(parser, job.language, &source)
         } else {
             (SourceOutline::default(), None)
         };

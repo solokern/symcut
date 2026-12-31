@@ -19,17 +19,17 @@ Use:
   `--budget 2000` (tokens), `--depth 1` (levels) or `--max-lines 100`
 - `symcut slice <file> <symbol>`: the source of one definition, such as `Store.open`, with its comment.
   `--context 5` adds lines around it
-- `symcut refs <symbol> --root <dir>`: uses of a name, with the definition around each. `--max 20` limits
-  them
+- `symcut refs <symbol> [path...]`: uses of a name, with the definition around each, in these files and
+  directories or everywhere below the current one. `--max 20` limits them
 - `symcut config --show`: the settings in force and where each comes from
 - `symcut agent-guide`: instructions to paste into AGENTS.md, CLAUDE.md or .cursorrules
 - `symcut --schema`: the JSON Schema of `--json` output
 
 Options:
 
-- `--root <dir>` refuses every path outside the directory
-- `--lang <lang>` narrows `outline` and `refs`, and names the language of a file without an extension for
-  `outline` and `slice`
+- `--root <dir>` starts paths in this directory instead of the current one. Every path outside is refused,
+  and so is every symlink below it
+- `--lang <lang>` narrows `outline` and `refs`, and names the language of a file without an extension
 - `--preset <name>` applies `default`, `strict`, `ios`, `web`, `rust` or `python`
 - `--json` prints versioned JSON
 

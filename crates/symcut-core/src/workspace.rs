@@ -4,7 +4,9 @@ use crate::{
     Error, Language, Policy, Result,
     policy::{
         Local, Place,
-        denylist::{is_always_denied_in, is_denied_unless_source},
+        denylist::{
+            WORKTREE_PARENTS, is_always_denied_in, is_denied_unless_source, is_worktree_parent,
+        },
     },
     reader, text,
 };
@@ -15,7 +17,8 @@ use std::{
     sync::Arc,
 };
 
-/// A directory to answer questions about, and the policy for reading below it.
+/// A directory to answer questions about, and the policy for reading below it. Nothing outside it
+/// is read, and no symlink below it is followed.
 ///
 /// ```
 /// use symcut_core::{Policy, Workspace};
@@ -36,8 +39,6 @@ pub struct Workspace {
     written: PathBuf,
     /// Absolute, with every symlink resolved.
     real: PathBuf,
-    /// The caller chose the root, so nothing outside it may be read.
-    confined: bool,
     pub(crate) policy: Policy,
 }
 
@@ -74,8 +75,8 @@ impl Target {
 impl Workspace {
     /// Opens `root`, or the current directory when it is `None`.
     ///
-    /// With a root, paths that lead outside it are refused. Without one, relative paths start
-    /// at the current directory and may leave it.
+    /// Either way, relative paths start there and paths that lead outside are refused. The
+    /// directory itself may be named by a symlink.
     ///
     /// # Errors
     ///
@@ -97,12 +98,12 @@ impl Workspace {
         Ok(Self {
             written,
             real,
-            confined: root.is_some(),
             policy,
         })
     }
 
-    /// Checks a path as written and again after its symlinks are resolved.
+    /// Checks a path as written, refuses it when a symlink is on the way, and checks the place
+    /// that the system finds for it.
     ///
     /// Names are judged before the disk is consulted, so that a refusal does not tell whether
     /// the file exists.
@@ -110,14 +111,14 @@ impl Workspace {
     /// # Errors
     ///
     /// [`Error::SecretDenied`], [`Error::PolicyDenied`], [`Error::OutsideRoot`],
-    /// [`Error::InvalidRules`] or [`Error::NotFound`].
+    /// [`Error::SymlinkRefused`], [`Error::InvalidRules`] or [`Error::NotFound`].
     pub fn resolve(&self, input: impl AsRef<Path>) -> Result<Target> {
         let input = input.as_ref();
         let shown = text::squeeze(&input.to_string_lossy());
         let joined = self.written.join(input);
         let written = normalize(&joined);
         refuse_always_denied(&written, &shown)?;
-        let is_outside = |path: &Path| self.confined && !path.starts_with(&self.real);
+        let is_outside = |path: &Path| !path.starts_with(&self.real);
         let found = fs::canonicalize(&joined);
         if is_outside(&written) && !written.starts_with(&self.written) {
             // Before any other answer, so that all paths out there look the same. An alias of the
@@ -129,7 +130,11 @@ impl Workspace {
                 return Err(Error::OutsideRoot { path: shown });
             }
         }
-        let is_dir = found.as_ref().is_ok_and(|p| p.is_dir());
+        if leaves_worktree(&joined) {
+            return Err(Error::SecretDenied { path: shown });
+        }
+        let is_linked = self.is_linked(&joined);
+        let is_dir = !is_linked && found.as_ref().is_ok_and(|p| p.is_dir());
         if input.is_relative() && !is_dir {
             // Every name the caller typed counts, also one that `..` shares with the workspace.
             refuse_unless_source(input, &shown)?;
@@ -140,16 +145,12 @@ impl Workspace {
             Err(_) => written,
         };
         self.screen(&mapped, is_dir, &shown)?;
+        if is_linked {
+            return Err(Error::SymlinkRefused { path: shown });
+        }
 
         let exists = found.is_ok();
-        let path = match found {
-            Ok(path) => path,
-            // Where a broken link leads is not known, and not worth telling.
-            Err(_) if self.confined && joined.is_symlink() => {
-                return Err(Error::OutsideRoot { path: shown });
-            }
-            Err(_) => would_be(&joined),
-        };
+        let path = found.unwrap_or_else(|_| would_be(&joined));
         refuse_always_denied(&path, &shown)?;
         if is_outside(&path) {
             return Err(Error::OutsideRoot { path: shown });
@@ -168,6 +169,28 @@ impl Workspace {
             path,
             is_dir,
         })
+    }
+
+    /// True when a symlink is met on the way from the workspace directory to `path`, or when one
+    /// leads into the workspace past its top. Links above the workspace do not count: `/tmp/app` may
+    /// be another name for the workspace `/private/tmp/app`.
+    fn is_linked(&self, path: &Path) -> bool {
+        let mut at = PathBuf::new();
+        let mut is_inside = false;
+        for component in path.components() {
+            at.push(component);
+            if !is_inside {
+                is_inside = fs::canonicalize(&at).is_ok_and(|p| p == self.real);
+                continue;
+            }
+            match fs::symlink_metadata(&at) {
+                Ok(meta) if meta.is_symlink() => return true,
+                Ok(_) => {}
+                // Nothing here, so nothing below it either.
+                Err(_) => return false,
+            }
+        }
+        !is_inside
     }
 
     /// How a path without symlinks is displayed: relative to the workspace when inside it.
@@ -215,16 +238,6 @@ impl Workspace {
             }
         }
         Ok(())
-    }
-
-    /// The workspace directory itself.
-    pub(crate) fn top(&self) -> Target {
-        Target {
-            path: self.real.clone(),
-            relative: PathBuf::new(),
-            shown: ".".into(),
-            is_dir: true,
-        }
     }
 
     /// The workspace directory, absolute and without symlinks.
@@ -282,9 +295,11 @@ pub(crate) fn is_source(path: &Path) -> bool {
 }
 
 fn refuse_always_denied(path: &Path, shown: &str) -> Result<()> {
-    let mut directory = Cow::Borrowed("");
-    for name in names(path) {
-        if is_always_denied_in(&directory, &name) {
+    let names: Vec<_> = names(path).collect();
+    let mut directory = "";
+    for (index, name) in names.iter().enumerate() {
+        let from_here = names.get(index..).unwrap_or_default();
+        if is_always_denied_in(directory, name) && !leads_into_worktree(from_here, path) {
             return Err(Error::SecretDenied {
                 path: shown.to_owned(),
             });
@@ -292,6 +307,24 @@ fn refuse_always_denied(path: &Path, shown: &str) -> Result<()> {
         directory = name;
     }
     Ok(())
+}
+
+/// True when `names`, the last ones of `path`, begin with an agent's directory that is only passed
+/// on the way into a worktree. A file right in `worktrees/` is not in one.
+fn leads_into_worktree(names: &[Cow<'_, str>], path: &Path) -> bool {
+    let [home, parent, _worktree, inside @ ..] = names else {
+        return false;
+    };
+    is_worktree_parent(home, parent) && (!inside.is_empty() || path.is_dir())
+}
+
+/// True when a `..` in `path` steps out of an agent's worktree, back to where its logins are.
+fn leaves_worktree(path: &Path) -> bool {
+    let mut at = PathBuf::new();
+    path.components().any(|component| {
+        step(&mut at, component);
+        component == Component::ParentDir && WORKTREE_PARENTS.iter().any(|p| at.ends_with(p))
+    })
 }
 
 fn refuse_unless_source(path: &Path, shown: &str) -> Result<()> {
@@ -325,15 +358,19 @@ fn would_be(path: &Path) -> PathBuf {
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = out.pop();
-            }
-            _ => out.push(component),
-        }
+        step(&mut out, component);
     }
     out
+}
+
+fn step(at: &mut PathBuf, component: Component<'_>) {
+    match component {
+        Component::CurDir => {}
+        Component::ParentDir => {
+            let _ = at.pop();
+        }
+        _ => at.push(component),
+    }
 }
 
 fn after_common(base: &Path, path: &Path) -> PathBuf {
@@ -356,6 +393,19 @@ mod tests {
     fn dots_are_resolved_by_name() {
         assert_eq!(normalize(Path::new("/a/./b/../c")), Path::new("/a/c"));
         assert_eq!(normalize(Path::new("/../../a")), Path::new("/a"));
+    }
+
+    #[test]
+    fn the_way_out_of_a_worktree_is_noticed() {
+        for (path, leaves) in [
+            ("/r/.claude/worktrees/a/src/../b.rs", false),
+            ("/r/.claude/worktrees/a/../b/c.rs", true),
+            ("/r/.codex/worktrees/a/b/../../../auth", true),
+            ("/r/worktrees/a/../b/c.rs", false),
+            ("/r/.claude/worktrees/a/b.rs", false),
+        ] {
+            assert_eq!(leaves_worktree(Path::new(path)), leaves, "{path}");
+        }
     }
 
     #[test]
