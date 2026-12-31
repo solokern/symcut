@@ -12,8 +12,10 @@ targets = [
 yanked = "deny"
 
 [licenses]
-allow = ["Apache-2.0", "MIT", "Unicode-3.0", "Zlib"]
+allow = ["Apache-2.0", "MIT", "MIT-0", "Unicode-3.0", "Zlib"]
 confidence-threshold = 0.9
+# Otherwise it depends on the version of cargo-deny whether what tests use is looked at.
+include-dev = true
 
 [bans]
 multiple-versions = "warn"

@@ -27,7 +27,7 @@ emails=$(search -o '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{
 [[ -z $emails ]] || fail "email addresses:"$'\n'"$emails"
 
 if [[ -n ${PRIVATE_TERMS:-} ]]; then
-  terms=$(search -il "$PRIVATE_TERMS" | sort -u)
+  terms=$(search -il -- "$PRIVATE_TERMS" | sort -u)
   [[ -z $terms ]] || fail "private terms in:"$'\n'"$terms"
 fi
 
