@@ -7,7 +7,10 @@
 
 use std::{
     fs,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use symcut_core::{
@@ -124,6 +127,9 @@ fn many_lines_with_the_name_are_still_told_apart() {
     assert!(found[1..].iter().all(|r| is_use(r.kind) && r.within == "x"));
 }
 
+/// How often rules were read. Only one test has a file with some.
+static RULES_READ: AtomicUsize = AtomicUsize::new(0);
+
 /// A project in which every directory may bring rules, as it is for the command.
 fn project_with_rules() -> (TempDir, Workspace) {
     let (dir, workspace) = project("a.rs", "fn a() {}\n");
@@ -132,6 +138,7 @@ fn project_with_rules() -> (TempDir, Workspace) {
     }
     let policy = Policy::default().deny(None, ["keys/", "*.pb.go"]).unwrap();
     let policy = policy.local_rules(".rules", |text| {
+        RULES_READ.fetch_add(1, Ordering::Relaxed);
         let deny = text.lines().map(str::to_owned).collect();
         Ok(LocalRules {
             deny,
@@ -142,11 +149,7 @@ fn project_with_rules() -> (TempDir, Workspace) {
 }
 
 /// As many lines as a list can hold, or a part of them where the code is not optimized.
-const LINES: usize = if cfg!(debug_assertions) {
-    3_000
-} else {
-    18_000
-};
+const LINES: usize = if cfg!(debug_assertions) { 600 } else { 18_000 };
 /// Ten seconds and more before. Half of one on a laptop now, so this leaves room for slow machines.
 const LIST_LIMIT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 4 } else { 2 });
 
@@ -192,14 +195,23 @@ fn a_deep_directory_is_looked_up_once_for_all_its_files() {
     fs::create_dir_all(dir.path().join(&deep)).unwrap();
     fs::write(dir.path().join(&deep).join("b.rs"), "fn b() {}\n").unwrap();
     fs::write(dir.path().join("a/a/.rules"), "1.rs\n").unwrap();
-    let list: Vec<_> = (0..LINES)
-        .map(|i| format!("{deep}{i}.rs\n{deep}b.rs"))
-        .collect();
-    let list = list.get(..LINES / 2).unwrap().join("\n");
-    let list = PathList::read(list.as_bytes(), Separator::Newline).unwrap();
-    let report = within(LIST_LIMIT, "deep", || {
-        workspace.outline_listed(&list, &[], |_| false)
-    });
+    let outline = |limit, start: &str| {
+        let list: Vec<_> = (0..LINES / 2)
+            .map(|i| format!("{start}{deep}{i}.rs\n{start}{deep}b.rs"))
+            .collect();
+        let list = PathList::read(list.join("\n").as_bytes(), Separator::Newline).unwrap();
+        measured(limit, &format!("{start}deep"), || {
+            let before = RULES_READ.load(Ordering::Relaxed);
+            let report = workspace.outline_listed(&list, &[], |_| false);
+            (report, RULES_READ.load(Ordering::Relaxed) - before)
+        })
+    };
+    // With the first name missing only the names are read, which tells how fast this machine is. The
+    // directories take up to as long again, and five times as long when they are not remembered.
+    let (_, time) = outline(LIST_LIMIT, "x/");
+    let ((report, reads), _) = outline(LIST_LIMIT.min(time * 4), "");
+    // Once for each thread and chunk of the list, not for each line.
+    assert!(reads < LINES / 10, "the rules were read {reads} times");
     assert_eq!(
         (report.files.len(), report.skipped.missing),
         (1, LINES / 2 - 1)
