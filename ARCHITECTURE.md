@@ -37,6 +37,14 @@ A directory may bring its own rules (`policy/local.rs`). The walker sees such a 
 has read anyway, so directories without one cost nothing. `resolve` looks for one in each directory
 between the root and the path.
 
+Both the walk and `select.rs` are iterators, so nothing is listed before somebody asks for the next file. The
+entries of a directory are sorted so that going into each subdirectory as it comes yields files in path
+order (`a.rs` before `a/b.rs`). That makes "the first 400 files" mean something without knowing the rest.
+
+A list of paths (`list.rs`) is read whole, up to 16 MiB, before anything in it is looked at. Its paths go
+through `resolve` like any other. They differ in what counts as a mistake: a diff names deleted files and
+other formats as a matter of course, so those are not errors, and refusals still are.
+
 ### Reading: `reader.rs`
 
 One function opens files. `clippy.toml` forbids the standard ones everywhere else.
@@ -66,9 +74,16 @@ stepped over, because parsing a megabyte of them takes hundreds of milliseconds 
 Fields, enum cases and other stored state are outlined with their types and without their values.
 Local constants and the like are recorded as details: hidden in outlines, found by `slice`.
 
-### References: `refs.rs`
+### Outlines: `outline.rs`
 
-Files are searched for the bytes of the name first, and only those that contain it are parsed. The
+Files are read in waves of 64, 128 and so on up to 1,024, and after each wave the caller is asked whether
+that is enough. The sizes are fixed, so what is read does not depend on the machine. One more file is
+then looked for, to say with certainty whether the outline is cut short. If a directory brings rules that
+cannot be read, everything found through the same path is taken back.
+
+### References: `refs/`
+
+Files are searched for the bytes of the name first, and only those that contain it are decoded and parsed. The
 parse tells definitions, strings and comments apart and finds the enclosing symbol. Mentions are
 grouped by line in one pass, and a line is judged once. Names are not resolved: there is no import
 graph and no type information.
@@ -85,6 +100,9 @@ there is room. So a tight budget gives a shallow view of everything rather than 
 Fields come last, so that they never cost a method its place. Whatever is left out is counted, files and
 definitions apart.
 
+Since headers come first, the output is full as soon as one of them does not fit. That is when the library
+is told to stop.
+
 ### Output: `output.rs`, `render.rs`
 
 Text and JSON are made from the same values. The JSON Schema is generated from their types, checked in
@@ -99,10 +117,11 @@ schema version 1, fields are only added.
    followed.
 3. Every read goes through `read_regular_file`.
 4. A repository's config can only tighten.
-5. Work on hostile input is bounded: file size, file count, steps per byte, parse time, and 64 levels of
+5. Work on hostile input is bounded: file size, file count, list size, steps per byte, parse time, and 64 levels of
    nested definitions. No recursion over syntax trees. `crates/symcut-core/tests/adversarial.rs` holds
    input that was once slow.
-6. Whatever an output limit leaves out is counted.
+6. Whatever an output limit leaves out is counted. Where the walk stopped early, the count is a lower bound
+   and the output says so.
 7. The same input gives the same output, whatever the number of threads.
 
 [SECURITY.md](SECURITY.md) explains why. `crates/symcut-core/tests/security.rs` tests them.
@@ -113,10 +132,13 @@ schema version 1, fields are only added.
   gets. Going from one language to another only swaps the grammar, a pointer to a static table.
 - The static Linux binary brings its own allocator, mimalloc, for Rust and C code alike. The one in musl
   has a single lock, and more threads made symcut slower instead of faster.
+- `outline` stops when its output is full, so its time and memory do not grow with the repository.
+- `refs` has to open every file, and that is most of its time. The walk runs while files are read, a fixed
+  number of files is held at a time, and only four threads open files on macOS, where more get in each
+  other's way in the kernel. The others help to parse.
 - There is no cache or index, so there is nothing to go stale. The [benchmarks](README.md#benchmarks)
   include process start.
-- For scale: over a Cargo registry with 31,629 source files, one run of `refs` took 1.4 s and one of
-  `outline` 9.7 s, on a 10-core Apple silicon Mac that was busy with other work.
+- [Large repositories](README.md#large-repositories) has measurements with up to 100,000 files.
 - The binary is about 25 MB, nearly all of it grammar tables, and the Swift grammar is the largest.
   They are mapped from disk as needed.
 

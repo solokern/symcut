@@ -26,19 +26,31 @@ pub fn read_regular_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
 
 /// Like [`read_regular_file`], but refuses binary files and calls the file `shown` in errors.
 pub(crate) fn read_text(path: &Path, shown: &str, max_bytes: u64) -> Result<String> {
+    read_text_bytes(path, shown, max_bytes).map(into_text)
+}
+
+/// The first half of [`read_text`], for callers who can tell from the bytes that they do not need
+/// the text.
+pub(crate) fn read_text_bytes(path: &Path, shown: &str, max_bytes: u64) -> Result<Vec<u8>> {
     let bytes = read(path, shown, max_bytes)?;
     if memchr::memchr(0, &bytes).is_some() {
         return Err(Error::Binary {
             path: shown.to_owned(),
         });
     }
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-    })
+    Ok(bytes)
 }
 
-fn read(path: &Path, shown: &str, max_bytes: u64) -> Result<Vec<u8>> {
+/// The second half of [`read_text`]. What is not UTF-8 is replaced.
+pub(crate) fn into_text(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    }
+}
+
+/// Like [`read_regular_file`], but calls the file `shown` in errors.
+pub(crate) fn read(path: &Path, shown: &str, max_bytes: u64) -> Result<Vec<u8>> {
     let shown = || shown.to_owned();
     let unreadable = |source| Error::Unreadable {
         path: shown(),
@@ -70,6 +82,19 @@ fn read(path: &Path, shown: &str, max_bytes: u64) -> Result<Vec<u8>> {
     }
     let bytes = read_up_to(file, meta.len(), max_bytes).map_err(unreadable)?;
     bytes.ok_or_else(too_large)
+}
+
+/// Reads a stream that somebody else opened, such as standard input, and gives up on one that holds
+/// more than `max_bytes`. So a pipe without an end costs that much memory and no more.
+pub(crate) fn read_stream(source: impl Read, shown: &str, max_bytes: u64) -> Result<Vec<u8>> {
+    let bytes = read_up_to(source, 0, max_bytes).map_err(|source| Error::Unreadable {
+        path: shown.to_owned(),
+        source,
+    })?;
+    bytes.ok_or_else(|| Error::TooLarge {
+        path: shown.to_owned(),
+        limit: max_bytes,
+    })
 }
 
 /// `None` when the source holds more than `max_bytes`, whatever size it claimed to have.

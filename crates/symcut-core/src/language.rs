@@ -108,6 +108,11 @@ impl Language {
         self == other || (self == Self::TypeScript && other == Self::Tsx)
     }
 
+    /// True when `filter` lets this language through. An empty one lets every language through.
+    pub(crate) fn is_among(self, filter: &[Self]) -> bool {
+        filter.is_empty() || filter.iter().any(|wanted| wanted.covers(self))
+    }
+
     /// The tree-sitter grammar, or `None` for languages read by the line scanner.
     pub(crate) fn grammar(self) -> Option<tree_sitter::Language> {
         Some(match self {

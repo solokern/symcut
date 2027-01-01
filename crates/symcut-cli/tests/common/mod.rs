@@ -9,8 +9,10 @@
 use serde_json::Value;
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    thread,
 };
 use tempfile::TempDir;
 
@@ -61,12 +63,35 @@ impl Project {
     }
 
     pub(crate) fn run_in(&self, dir: &str, args: &[&str]) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_symcut"))
+        self.pipe_in(dir, args, std::iter::empty())
+    }
+
+    /// Runs with `input` on standard input.
+    pub(crate) fn pipe(&self, args: &[&str], input: &[u8]) -> Run {
+        self.pipe_in(".", args, std::iter::once(input.to_vec()))
+    }
+
+    /// Writes `input`, which may have no end, for as long as the command reads it.
+    pub(crate) fn pipe_in(
+        &self,
+        dir: &str,
+        args: &[&str],
+        mut input: impl Iterator<Item = Vec<u8>> + Send,
+    ) -> Run {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_symcut"))
             .args(args)
             .current_dir(self.path(dir))
             .env("XDG_CONFIG_HOME", self.path(".xdg"))
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        let output = thread::scope(|scope| {
+            scope.spawn(move || input.all(|chunk| pipe.write_all(&chunk).is_ok()));
+            child.wait_with_output().unwrap()
+        });
         Run {
             code: output.status.code().unwrap(),
             out: String::from_utf8(output.stdout).unwrap(),

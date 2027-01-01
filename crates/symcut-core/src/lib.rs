@@ -7,6 +7,9 @@
 //! - [`Workspace::slice`]: the source of one definition
 //! - [`Workspace::refs`]: where a name is used, and inside which definition
 //!
+//! Large repositories do not have to be read as a whole: [`Workspace::outline_until`] stops when the
+//! caller has enough, and [`PathList`] takes the files that `git diff` or another program names.
+//!
 //! Swift, TypeScript, TSX, JavaScript, Rust, Python and Go are parsed with tree-sitter. C, C++,
 //! Java, Kotlin, Blood and shell scripts are read by a line scanner.
 //!
@@ -37,6 +40,7 @@ struct Readme;
 mod error;
 mod extract;
 mod language;
+mod list;
 mod outline;
 mod parallel;
 mod policy;
@@ -53,6 +57,7 @@ mod workspace;
 pub use error::{Error, Result};
 pub use extract::{SourceOutline, outline_source};
 pub use language::Language;
+pub use list::{PathList, Separator};
 pub use outline::{FileOutline, OutlineReport};
 pub use policy::{LocalRules, Policy, denylist};
 pub use reader::read_regular_file;

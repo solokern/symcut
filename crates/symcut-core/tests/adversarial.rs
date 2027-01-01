@@ -9,7 +9,7 @@ use std::{
     fs,
     time::{Duration, Instant},
 };
-use symcut_core::{FileRefs, Policy, RefKind, SourceOutline, Workspace};
+use symcut_core::{FileRefs, PathList, Policy, RefKind, Separator, SourceOutline, Workspace};
 use tempfile::TempDir;
 
 const LIMIT: Duration = Duration::from_millis(if cfg!(debug_assertions) { 2_000 } else { 50 });
@@ -23,12 +23,16 @@ fn project(file: &str, text: &str) -> (TempDir, Workspace) {
 
 /// The best of three, so that a busy machine does not fail the test.
 fn timed<T>(what: &str, run: impl Fn() -> T) -> T {
+    within(LIMIT, what, run)
+}
+
+fn within<T>(limit: Duration, what: &str, run: impl Fn() -> T) -> T {
     let mut fastest = Duration::MAX;
     for _ in 0..3 {
         let start = Instant::now();
         let result = run();
         fastest = fastest.min(start.elapsed());
-        if fastest < LIMIT {
+        if fastest < limit {
             return result;
         }
     }
@@ -107,4 +111,39 @@ fn many_lines_with_the_name_are_still_told_apart() {
     assert_eq!(found[0].kind, RefKind::Definition);
     let is_use = |kind| kind == RefKind::Reference;
     assert!(found[1..].iter().all(|r| is_use(r.kind) && r.within == "x"));
+}
+
+#[test]
+fn long_paths_to_nowhere_cost_no_more_than_short_ones() {
+    let (_dir, workspace) = project("a.rs", "fn a() {}\n");
+    // Each of these once had every directory on its way looked up, several times over.
+    for (way, count) in [
+        ("a/", 4_000),
+        ("a/../", 4_000),
+        ("/", 4_000),
+        ("a.rs/", 4_000),
+    ] {
+        let way = way.repeat(800 / way.len());
+        let list: Vec<_> = (0..count).map(|i| format!("x{way}{i}.rs")).collect();
+        let list = PathList::read(list.join("\n").as_bytes(), Separator::Newline).unwrap();
+        // It took ten seconds, so this leaves room for slow machines.
+        let limit = Duration::from_secs(3);
+        let report = within(limit, &format!("{way:.10}"), || {
+            workspace.outline_listed(&list, &[], |_| false)
+        });
+        assert_eq!(report.skipped.missing, count, "{:?}", report.errors);
+    }
+}
+
+#[test]
+fn a_directory_that_is_listed_often_is_not_walked_at_all() {
+    let (dir, workspace) = project("a.rs", "fn a() {}\n");
+    for i in 0..200 {
+        fs::write(dir.path().join(format!("{i}.rs")), "fn a() {}\n").unwrap();
+    }
+    let list = PathList::read(".\n./\n".repeat(10_000).as_bytes(), Separator::Newline).unwrap();
+    let report = within(Duration::from_secs(4), "directories", || {
+        workspace.outline_listed(&list, &[], |_| false)
+    });
+    assert_eq!((report.files.len(), report.skipped.unreadable), (0, 20_000));
 }

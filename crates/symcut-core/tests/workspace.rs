@@ -72,7 +72,7 @@ fn a_walk_stops_at_the_file_limit() {
     let workspace = workspace.with_policy(Policy::default().max_files(2));
     let report = workspace.outline(&["."], &[]);
     let found: Vec<_> = report.files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(found, ["a.rs", "d.rs"]);
+    assert_eq!(found, ["a.rs", "b/c.rs"], "the first ones in path order");
     assert!(report.skipped.file_limit_reached);
 }
 

@@ -55,6 +55,14 @@ struct Room {
 }
 
 impl Room {
+    fn new(space: Space) -> Self {
+        let bytes = space.tokens.saturating_mul(BYTES_PER_TOKEN);
+        Self {
+            lines: space.lines,
+            bytes: bytes.saturating_sub(RESERVED_BYTES),
+        }
+    }
+
     fn take(&mut self, cost: Cost) -> bool {
         let fits = cost.lines <= self.lines && cost.bytes <= self.bytes;
         if fits {
@@ -96,15 +104,17 @@ impl Plan {
     }
 }
 
+/// True when more files would only be counted, not shown: a file got no line any more, or the last
+/// line is taken. Every file gets its line before any definition does, so the definitions in `files`
+/// do not matter here.
+pub(crate) fn is_full(files: &[FileOutline], space: Space, form: Form) -> bool {
+    let mut room = Room::new(space);
+    let all_fit = files.iter().all(|file| room.take(header_cost(file, form)));
+    !all_fit || room.lines == 0
+}
+
 pub(crate) fn fit(files: Vec<FileOutline>, space: Space, form: Form) -> Fitted {
-    let bytes = space
-        .tokens
-        .saturating_mul(BYTES_PER_TOKEN)
-        .saturating_sub(RESERVED_BYTES);
-    let mut room = Room {
-        lines: space.lines,
-        bytes,
-    };
+    let mut room = Room::new(space);
     let mut fitted = Fitted::default();
     let mut planned: Vec<(FileOutline, Plan)> = Vec::new();
     for file in files {

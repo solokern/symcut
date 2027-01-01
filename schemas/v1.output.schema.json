@@ -226,6 +226,13 @@
             "$ref": "#/$defs/OutlineFile"
           }
         },
+        "hint": {
+          "description": "What to do about `stopped_early`. For people and agents, may change between releases.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "omitted": {
           "description": "The sum of `omitted_files` and `omitted_symbols`.",
           "type": "integer",
@@ -233,7 +240,7 @@
           "minimum": 0
         },
         "omitted_files": {
-          "description": "Files left out to stay within `max_lines` and `budget`.",
+          "description": "Files left out to stay within `max_lines` and `budget`. At least this many when\n`stopped_early` is set.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
@@ -249,6 +256,10 @@
         },
         "skipped": {
           "$ref": "#/$defs/Skipped"
+        },
+        "stopped_early": {
+          "description": "The output was full before the last file, so the files after that were not looked for. Absent\nwhen every file was seen.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -551,7 +562,7 @@
       ]
     },
     "Skipped": {
-      "description": "What directory walks left out.",
+      "description": "What directory walks and lists of paths left out.",
       "type": "object",
       "properties": {
         "denied": {
@@ -561,8 +572,14 @@
           "minimum": 0
         },
         "file_limit_reached": {
-          "description": "The walk stopped at `max_files`.",
+          "description": "The walk or the list stopped at `max_files`.",
           "type": "boolean"
+        },
+        "missing": {
+          "description": "Paths in the list of `--files-from` where nothing is, such as deleted files. Absent when\nthere are none.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
         },
         "symlinks": {
           "type": "integer",
@@ -570,7 +587,7 @@
           "minimum": 0
         },
         "unreadable": {
-          "description": "Binary, over the size limit, or refused by the operating system.",
+          "description": "Binary, over the size limit, refused by the operating system, or a directory in a list.",
           "type": "integer",
           "format": "uint",
           "minimum": 0

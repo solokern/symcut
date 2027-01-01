@@ -97,6 +97,12 @@ pub enum Error {
         /// The path or language name as given.
         path: String,
     },
+    /// A list of paths cannot be used as it is.
+    #[error("bad list of paths: {reason}")]
+    InvalidList {
+        /// What is wrong with it.
+        reason: String,
+    },
     /// The text cannot name a symbol.
     #[error("`{symbol}` is not a symbol name")]
     InvalidSymbol {
@@ -147,6 +153,7 @@ impl Error {
             Self::Binary { .. } => "BINARY",
             Self::Unreadable { .. } => "UNREADABLE",
             Self::UnknownLanguage { .. } => "UNKNOWN_LANGUAGE",
+            Self::InvalidList { .. } => "INVALID_LIST",
             Self::InvalidSymbol { .. } => "INVALID_SYMBOL",
             Self::InvalidPattern { .. } => "INVALID_PATTERN",
             Self::InvalidRules { .. } => "INVALID_CONFIG",
