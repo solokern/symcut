@@ -147,7 +147,7 @@
           "$ref": "#/$defs/Setting"
         },
         "max_files": {
-          "description": "Directory walks stop here.",
+          "description": "The walk or the list stopped at `max_files`.",
           "$ref": "#/$defs/Setting"
         },
         "max_lines": {

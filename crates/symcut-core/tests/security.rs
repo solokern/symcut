@@ -8,7 +8,10 @@
 mod common;
 
 use common::{LEAK, Project, slice};
-use std::{fs, os::unix::fs::symlink};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+};
 use symcut_core::{LocalRules, Policy, Workspace};
 
 #[test]
@@ -214,6 +217,44 @@ fn nothing_outside_the_root_is_reachable() {
 }
 
 #[test]
+fn a_link_is_not_forgotten_on_the_way_back() {
+    let project = Project::new(&["in/a.rs", "in/real/b.rs", "in/real/deep/c.rs", "out/d.rs"]);
+    symlink("real", project.path("in/link")).unwrap();
+    symlink("../out", project.path("in/exit")).unwrap();
+    symlink("real/b.rs", project.path("in/b.rs")).unwrap();
+    let workspace = project.open("in");
+    let round = "real/../".repeat(50);
+    let linked = [
+        "link/../a.rs",
+        "link/../real/b.rs",
+        "link/../link/../a.rs",
+        "real/../link/../a.rs",
+        "real/deep/../../link/../a.rs",
+        "link/deep/../../a.rs",
+        "exit/../in/a.rs",
+        "../in/link/../a.rs",
+        "link/../missing.rs",
+    ];
+    for path in linked {
+        for path in [path.to_owned(), format!("{round}{path}")] {
+            assert_eq!(slice(&workspace, &path), "SYMLINK_REFUSED", "{path}");
+        }
+    }
+    // Nothing is behind a file, so no link is either. macOS resolves such a path all the same.
+    for path in [
+        "a.rs/../b.rs",
+        "a.rs/../link/b.rs",
+        "a.rs/../a.rs",
+        "a.rs/b.rs",
+    ] {
+        assert_eq!(slice(&workspace, path), "NOT_FOUND", "{path}");
+    }
+    for path in [format!("{round}a.rs"), format!("{round}../in/a.rs")] {
+        assert_eq!(slice(&workspace, &path), "OK", "{path}");
+    }
+}
+
+#[test]
 fn another_name_for_the_root_is_not_outside() {
     let project = Project::new(&["in/a.rs", "in/sub/a.rs", "b.rs"]);
     symlink(project.path("in"), project.path("alias")).unwrap();
@@ -352,6 +393,41 @@ fn rules_that_cannot_be_read_are_not_skipped() {
     assert_eq!(walked.errors[0].code(), "INVALID_CONFIG");
     let refs = workspace.refs("hunter2", &[]).unwrap_err();
     assert_eq!(refs.code(), "INVALID_CONFIG");
+}
+
+#[test]
+fn rules_behind_a_link_or_a_file_are_not_looked_for() {
+    let project = Project::new(&["in/a.rs", "out/x.rs"]);
+    project.write("out/.deny", "?");
+    symlink("../out", project.path("in/link")).unwrap();
+    let policy = Policy::default().local_rules(".deny", deny_file);
+    let workspace = project.open("in").with_policy(policy);
+    for (path, code) in [
+        ("link/x.rs", "SYMLINK_REFUSED"),
+        // By name this is `link/x.rs`, but the system stops at what is missing.
+        ("missing/../link/x.rs", "NOT_FOUND"),
+        ("a.rs/../link/x.rs", "NOT_FOUND"),
+        ("a.rs/b/c.rs", "NOT_FOUND"),
+    ] {
+        assert_eq!(slice(&workspace, path), code, "{path}");
+    }
+}
+
+#[test]
+fn a_directory_that_may_not_be_entered_is_not_taken_for_one_without_rules() {
+    let project = Project::new(&["locked/sub/a.rs"]);
+    let policy = Policy::default().local_rules(".deny", deny_file);
+    let workspace = project.open(".").with_policy(policy);
+    let mode = |bits| fs::Permissions::from_mode(bits);
+    fs::set_permissions(project.path("locked"), mode(0o000)).unwrap();
+    // The superuser may enter everything.
+    let is_locked = fs::read_dir(project.path("locked")).is_err();
+    let codes = ["locked/a.rs", "locked/sub/a.rs", "locked/sub/no/a.rs"];
+    let codes = codes.map(|path| slice(&workspace, path));
+    fs::set_permissions(project.path("locked"), mode(0o755)).unwrap();
+    if is_locked {
+        assert_eq!(codes, ["INVALID_CONFIG"; 3]);
+    }
 }
 
 #[test]

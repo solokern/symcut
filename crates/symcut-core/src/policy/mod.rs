@@ -3,12 +3,15 @@
 pub mod denylist;
 mod local;
 
-pub(crate) use local::Local;
 pub use local::LocalRules;
+pub(crate) use local::{InvalidRules, Local};
 
 use crate::{Error, Result};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use std::path::{Path, PathBuf};
+use std::{
+    iter,
+    path::{Path, PathBuf},
+};
 
 /// Directories that hold dependencies and build output. Skipped in walks, readable when named.
 const NOISE_DIRS: &[&str] = &[
@@ -79,7 +82,7 @@ impl Policy {
         self
     }
 
-    /// Stops a directory walk after this many files.
+    /// Stops the walk or the list after this many files.
     #[must_use]
     pub fn max_files(mut self, files: usize) -> Self {
         self.max_files = files;
@@ -195,11 +198,16 @@ impl Patterns {
         below.is_some_and(|below| self.matcher.matched(below, path.is_dir).is_ignore())
     }
 
-    /// The pattern that matches this path or one of its parents.
+    /// The pattern that matches this path or one of its parents. Parents too long to exist are left out:
+    /// there is nothing in them to protect, and a list can name a path with a million of them.
     fn covering(&self, path: Place<'_>) -> Option<&str> {
         let below = self.below_base(path)?;
-        let found = self.matcher.matched_path_or_any_parents(below, path.is_dir);
-        found.inner().map(|glob| glob.original())
+        let max = usize::try_from(libc::PATH_MAX).unwrap_or(usize::MAX);
+        let parents = below.ancestors().skip(1);
+        let parents = parents.filter(|dir| dir.as_os_str().len() < max);
+        let places = iter::once((below, path.is_dir)).chain(parents.map(|dir| (dir, true)));
+        let mut found = places.map(|(place, is_dir)| self.matcher.matched(place, is_dir));
+        found.find_map(|m| m.inner().map(|glob| glob.original()))
     }
 }
 

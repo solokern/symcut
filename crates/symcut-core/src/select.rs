@@ -1,7 +1,8 @@
 //! Turns the paths of a request into files to read, one at a time.
 
 use crate::{
-    Error, Language, PathList, Result, Skipped, Workspace, parallel, walk::Walk, workspace::Target,
+    Error, Language, PathList, Result, Skipped, Workspace, parallel, trail::Known, walk::Walk,
+    workspace::Target,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -9,7 +10,7 @@ use std::{
 };
 
 /// Paths from a list that are checked in one go, on several threads.
-const CHECKED_AT_ONCE: usize = 256;
+const CHECKED_AT_ONCE: usize = 1024;
 /// Refusals from one list that are reported one by one. The rest is counted.
 const REPORTED_REFUSALS: usize = 20;
 
@@ -130,10 +131,12 @@ impl<'a> Jobs<'a> {
                 if chunk.is_empty() {
                     return None;
                 }
-                let check = |(): &mut (), path: &&Path| {
-                    (!self.workspace.is_overlong(path)).then(|| self.workspace.resolve(path))
-                };
-                for checked in parallel::map(&chunk, || (), check) {
+                // What a thread finds out about the disk is forgotten with the chunk, so that the
+                // checks are never much older than the read.
+                let known = || Known::new(self.workspace);
+                let check =
+                    |known: &mut Known<'_>, path: &&Path| self.workspace.resolve_with(known, path);
+                for checked in parallel::map(&chunk, known, check) {
                     self.sort_in(checked);
                 }
             }
@@ -153,22 +156,20 @@ impl<'a> Jobs<'a> {
         Ok(())
     }
 
-    /// A path from a list, which is `None` when no file can be there.
-    fn sort_in(&mut self, checked: Option<Result<Target>>) {
+    /// A path from a list.
+    fn sort_in(&mut self, checked: Result<Target>) {
         match checked {
-            None | Some(Err(Error::NotFound { .. })) => self.skipped.missing += 1,
-            Some(Ok(target)) if target.is_dir => self.skipped.unreadable += 1,
-            Some(Ok(target)) => {
+            Err(Error::NotFound { .. }) => self.skipped.missing += 1,
+            Ok(target) if target.is_dir => self.skipped.unreadable += 1,
+            Ok(target) => {
                 let language = target.language();
                 if let Some(language) = language.filter(|l| l.is_among(self.languages)) {
                     self.offer(target, language, false);
                 }
             }
-            Some(Err(refusal)) if self.errors.len() < REPORTED_REFUSALS => {
-                self.errors.push(refusal);
-            }
-            Some(Err(Error::SymlinkRefused { .. })) => self.skipped.symlinks += 1,
-            Some(Err(_)) => self.skipped.denied += 1,
+            Err(refusal) if self.errors.len() < REPORTED_REFUSALS => self.errors.push(refusal),
+            Err(Error::SymlinkRefused { .. }) => self.skipped.symlinks += 1,
+            Err(_) => self.skipped.denied += 1,
         }
     }
 

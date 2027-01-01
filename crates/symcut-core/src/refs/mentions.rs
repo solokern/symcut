@@ -6,7 +6,7 @@ use memchr::memmem::Finder;
 use std::{collections::HashSet, ops::Range, ptr};
 use tree_sitter::Tree;
 
-/// Mentions on one line that are looked at to decide what the line is.
+/// Mentions that are looked up in the syntax tree to decide what one line is.
 const HITS_PER_LINE: usize = 256;
 /// Words before a name that is being defined, for lines that are not parsed.
 const DEFINING_WORDS: &[&str] = &[
@@ -77,36 +77,34 @@ impl Line<'_> {
 
     /// The most important mention on a line that is not known to define the name.
     pub(super) fn classify(&self, tree: Option<&Tree>, hits: &[usize], len: usize) -> RefKind {
-        let tree = tree.filter(|_| !self.is_giant());
-        let mut best = RefKind::Comment;
-        for at in hits.iter().take(HITS_PER_LINE) {
-            let kind = match tree {
-                Some(tree) => by_syntax(tree, *at, len),
-                None => self.by_words(at - self.start),
-            };
-            best = best.min(kind);
-            if best <= RefKind::Reference {
-                break;
+        if let Some(tree) = tree.filter(|_| !self.is_giant()) {
+            let mut best = RefKind::Comment;
+            for at in hits.iter().take(HITS_PER_LINE) {
+                best = best.min(by_syntax(tree, *at, len));
+                // The definitions in a tree are known, so there is nothing better to find.
+                if best == RefKind::Reference {
+                    break;
+                }
             }
+            return best;
         }
-        best
-    }
-
-    /// Judges a mention by the text before it, where there is no tree.
-    fn by_words(&self, at: usize) -> RefKind {
         let comments = ["//", "/*", "* ", "#"];
         let line = self.text.trim_start();
         if comments.iter().any(|mark| line.starts_with(mark)) {
-            return RefKind::Comment;
-        }
-        let before = self.text.get(..at).unwrap_or_default().trim_end();
-        let word = before.rsplit(|c: char| !c.is_alphanumeric()).next();
-        let defines = word.is_some_and(|word| DEFINING_WORDS.contains(&word));
-        if defines && self.is_giant() {
+            RefKind::Comment
+        } else if self.is_giant() && hits.iter().any(|at| self.is_defined(at - self.start)) {
+            // A whole bundle may be on this line, with the definition after any number of uses.
             RefKind::Definition
         } else {
             RefKind::Reference
         }
+    }
+
+    /// Judges a mention by the word before it, where there is no tree.
+    fn is_defined(&self, at: usize) -> bool {
+        let before = self.text.get(..at).unwrap_or_default().trim_end();
+        let word = before.rsplit(|c: char| !c.is_alphanumeric()).next();
+        word.is_some_and(|word| DEFINING_WORDS.contains(&word))
     }
 }
 
@@ -269,5 +267,21 @@ mod tests {
         assert_eq!(judge("a();function x"), RefKind::Definition);
         assert_eq!(judge("a();myfunction x"), RefKind::Reference);
         assert_eq!(judge("a();x"), RefKind::Reference);
+        assert_eq!(judge("// function x"), RefKind::Comment);
+    }
+
+    #[test]
+    fn a_giant_line_defines_a_name_after_any_number_of_uses() {
+        for uses in [1, HITS_PER_LINE + 1] {
+            let text = format!(
+                "var a = 0; {}function x() {{ {} }}",
+                "x(); ".repeat(uses),
+                "a++; ".repeat(GIANT_LINE_BYTES / 5)
+            );
+            let hits = Needle::new("x").hits(&text, true);
+            let lines = lines_with(&text, &hits);
+            assert!(lines.len() == 1 && hits.len() == uses + 1);
+            assert_eq!(lines[0].classify(None, &hits, 1), RefKind::Definition);
+        }
     }
 }

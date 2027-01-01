@@ -1,14 +1,44 @@
-//! The text output: compact, because every character is paid for by the reader.
+//! The text output: compact, because every character is paid for by the reader. And what keeps text
+//! and JSON from doing anything to a terminal but showing up in it.
 
 use crate::output::{
     ConfigDocument, Document, OutlineDocument, OutlineFile, OutlineSymbol, RefsDocument, Skipped,
     SliceDocument,
 };
+use serde::Serialize;
 use std::fmt::{self, Display, Formatter, Write};
-use symcut_core::LineSpan;
+use symcut_core::{LineSpan, alters_display};
 
-/// Shows a document as text. Errors are not shown: they go to standard error.
-pub(crate) struct Text<'a>(pub(crate) &'a Document);
+/// Text without the characters that would change how a terminal shows the rest of it. Layout stays.
+pub(crate) fn printable(text: &str) -> String {
+    let is_shown = |c: &char| !alters_display(*c) || matches!(c, '\n' | '\t');
+    text.chars().filter(is_shown).collect()
+}
+
+/// One line of JSON. The same characters are escaped here, so that a program still gets all of them.
+pub(crate) fn json(value: &impl Serialize) -> String {
+    let plain = serde_json::to_string(value).unwrap_or_default();
+    if !plain.contains(alters_display) {
+        return plain;
+    }
+    let mut line = String::with_capacity(plain.len());
+    for c in plain.chars() {
+        if alters_display(c) {
+            // They are only in strings, and none of them needs more than four digits.
+            let _ = write!(line, "\\u{:04x}", u32::from(c));
+        } else {
+            line.push(c);
+        }
+    }
+    line
+}
+
+/// A document as text. Errors are not in it: they go to standard error.
+pub(crate) fn text(document: &Document) -> String {
+    printable(&Text(document).to_string())
+}
+
+struct Text<'a>(&'a Document);
 
 impl Display for Text<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -111,14 +141,7 @@ fn slice(f: &mut Formatter<'_>, document: &SliceDocument) -> fmt::Result {
             write!(f, " (showing {shown})")?;
         }
         writeln!(f)?;
-        // Escape sequences in a file must not reach the terminal. Layout may.
-        let visible = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
-        found
-            .code
-            .chars()
-            .filter(visible)
-            .try_for_each(|c| f.write_char(c))?;
-        writeln!(f)?;
+        writeln!(f, "{}", found.code)?;
     }
     if !document.related.is_empty() {
         let related = document.related.iter().map(|location| {

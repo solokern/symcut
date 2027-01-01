@@ -7,9 +7,12 @@
 
 use std::{
     fs,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
-use symcut_core::{FileRefs, PathList, Policy, RefKind, Separator, SourceOutline, Workspace};
+use symcut_core::{
+    FileRefs, LocalRules, PathList, Policy, RefKind, Separator, SourceOutline, Workspace,
+};
 use tempfile::TempDir;
 
 const LIMIT: Duration = Duration::from_millis(if cfg!(debug_assertions) { 2_000 } else { 50 });
@@ -21,22 +24,30 @@ fn project(file: &str, text: &str) -> (TempDir, Workspace) {
     (dir, workspace)
 }
 
-/// The best of three, so that a busy machine does not fail the test.
+/// The best of five, so that a busy machine does not fail the test.
 fn timed<T>(what: &str, run: impl Fn() -> T) -> T {
     within(LIMIT, what, run)
 }
 
 fn within<T>(limit: Duration, what: &str, run: impl Fn() -> T) -> T {
+    measured(limit, what, run).0
+}
+
+/// Also tells how long it took. One at a time, because tests run side by side and some of these keep
+/// every core busy.
+fn measured<T>(limit: Duration, what: &str, run: impl Fn() -> T) -> (T, Duration) {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let _turn = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let mut fastest = Duration::MAX;
-    for _ in 0..3 {
+    for _ in 0..5 {
         let start = Instant::now();
         let result = run();
         fastest = fastest.min(start.elapsed());
         if fastest < limit {
-            return result;
+            return (result, fastest);
         }
     }
-    unreachable!("{what} took {fastest:?}")
+    unreachable!("{what} took {fastest:?}, the limit is {limit:?}")
 }
 
 fn outline(file: &str, text: &str) -> SourceOutline {
@@ -113,26 +124,122 @@ fn many_lines_with_the_name_are_still_told_apart() {
     assert!(found[1..].iter().all(|r| is_use(r.kind) && r.within == "x"));
 }
 
+/// A project in which every directory may bring rules, as it is for the command.
+fn project_with_rules() -> (TempDir, Workspace) {
+    let (dir, workspace) = project("a.rs", "fn a() {}\n");
+    for name in ["a", "b"] {
+        fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let policy = Policy::default().deny(None, ["keys/", "*.pb.go"]).unwrap();
+    let policy = policy.local_rules(".rules", |text| {
+        let deny = text.lines().map(str::to_owned).collect();
+        Ok(LocalRules {
+            deny,
+            ..LocalRules::default()
+        })
+    });
+    (dir, workspace.with_policy(policy))
+}
+
+/// As many lines as a list can hold, or a part of them where the code is not optimized.
+const LINES: usize = if cfg!(debug_assertions) {
+    3_000
+} else {
+    18_000
+};
+/// Ten seconds and more before. Half of one on a laptop now, so this leaves room for slow machines.
+const LIST_LIMIT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 4 } else { 2 });
+
 #[test]
-fn long_paths_to_nowhere_cost_no_more_than_short_ones() {
-    let (_dir, workspace) = project("a.rs", "fn a() {}\n");
-    // Each of these once had every directory on its way looked up, several times over.
-    for (way, count) in [
-        ("a/", 4_000),
-        ("a/../", 4_000),
-        ("/", 4_000),
-        ("a.rs/", 4_000),
+fn long_paths_cost_no_more_than_short_ones() {
+    let (dir, workspace) = project_with_rules();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let name = root.file_name().unwrap().to_str().unwrap();
+    // The names in a path are always read. This path has as many as fit, and the first is missing.
+    let mut limit = LIST_LIMIT;
+    // Each of the others once had every directory on its way looked up, several times over.
+    for way in [
+        "x/",
+        "/",
+        // These exist. An `x` in front of each of them once hid that from this test.
+        "a.rs/b/",
+        "a/../",
+        "a/../b/../",
+        "./",
+        &format!("../{name}/"),
     ] {
-        let way = way.repeat(800 / way.len());
-        let list: Vec<_> = (0..count).map(|i| format!("x{way}{i}.rs")).collect();
+        let long = way.repeat(880 / way.len());
+        let list: Vec<_> = (0..LINES).map(|i| format!("{long}{i}.rs")).collect();
         let list = PathList::read(list.join("\n").as_bytes(), Separator::Newline).unwrap();
-        // It took ten seconds, so this leaves room for slow machines.
-        let limit = Duration::from_secs(3);
-        let report = within(limit, &format!("{way:.10}"), || {
+        let (report, time) = measured(limit, way, || {
             workspace.outline_listed(&list, &[], |_| false)
         });
-        assert_eq!(report.skipped.missing, count, "{:?}", report.errors);
+        if way == "x/" {
+            limit = limit.min(time * 2);
+        }
+        let refused = report.errors.len() + report.skipped.denied;
+        let expected = if way == "/" { (0, LINES) } else { (LINES, 0) };
+        assert_eq!((report.skipped.missing, refused), expected, "{way}");
     }
+}
+
+#[test]
+fn a_deep_directory_is_looked_up_once_for_all_its_files() {
+    let (dir, workspace) = project_with_rules();
+    // As deep as a path can lead to on every system.
+    let depth = (1_000 - fs::canonicalize(dir.path()).unwrap().as_os_str().len()) / 2;
+    let deep = "a/".repeat(depth - 10);
+    fs::create_dir_all(dir.path().join(&deep)).unwrap();
+    fs::write(dir.path().join(&deep).join("b.rs"), "fn b() {}\n").unwrap();
+    fs::write(dir.path().join("a/a/.rules"), "1.rs\n").unwrap();
+    let list: Vec<_> = (0..LINES)
+        .map(|i| format!("{deep}{i}.rs\n{deep}b.rs"))
+        .collect();
+    let list = list.get(..LINES / 2).unwrap().join("\n");
+    let list = PathList::read(list.as_bytes(), Separator::Newline).unwrap();
+    let report = within(LIST_LIMIT, "deep", || {
+        workspace.outline_listed(&list, &[], |_| false)
+    });
+    assert_eq!(
+        (report.files.len(), report.skipped.missing),
+        (1, LINES / 2 - 1)
+    );
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+}
+
+#[test]
+fn a_path_as_long_as_a_list_is_read_once() {
+    let (_dir, workspace) = project_with_rules();
+    let size = if cfg!(debug_assertions) {
+        1 << 20
+    } else {
+        15 << 20
+    };
+    for (start, way, end, errors) in [
+        ("", "x/", "a.rs", 0),
+        ("", "a/../", "b.rs", 0),
+        ("", "a/../", "../b.rs", 1),
+        ("", "/", ".env", 1),
+        ("keys/", "x/", "a.rs", 1),
+        (".claude/worktrees/w/", ".claude/worktrees/w/", "a.rs", 0),
+    ] {
+        let path = format!("{start}{}{end}", way.repeat(size / way.len()));
+        let list = PathList::read(path.as_bytes(), Separator::Newline).unwrap();
+        let report = within(LIST_LIMIT, way, || {
+            workspace.outline_listed(&list, &[], |_| false)
+        });
+        assert_eq!(report.errors.len(), errors, "{start}{way}{end}");
+        assert_eq!(report.skipped.missing, 1 - errors, "{start}{way}{end}");
+    }
+}
+
+#[test]
+fn many_uses_before_a_definition_on_one_line_are_read_once() {
+    // White space at the start of the line was once skipped again for each of them.
+    let uses = "x(); ".repeat(200_000);
+    let text = format!("{}var a = 0; {uses}function x() {{}}", " ".repeat(200_000));
+    let found = refs("bundle.js", &text, "x").refs;
+    assert_eq!((found.len(), found[0].kind), (1, RefKind::Definition));
 }
 
 #[test]

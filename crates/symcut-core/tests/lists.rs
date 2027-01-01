@@ -97,6 +97,79 @@ fn every_path_in_a_list_is_judged_like_a_named_one() {
 }
 
 #[test]
+fn a_path_too_long_to_open_is_judged_all_the_same() {
+    let project = Project::new(&["in/a.rs", "in/.env", "in/d/a.rs", "outside.rs"]);
+    symlink(project.path("in/d"), project.path("in/link")).unwrap();
+    let policy = Policy::default().deny(None, ["keys/"]).unwrap();
+    let workspace = project.open("in").with_policy(policy);
+    // Over the limit of macOS, and over the one of Linux.
+    for times in [520, 2_100] {
+        let dots = "./".repeat(times);
+        let deep = "no/".repeat(times);
+        for (path, code) in [
+            (format!("{dots}.env"), "SECRET_DENIED"),
+            (format!("{dots}.env.missing"), "SECRET_DENIED"),
+            (format!("{dots}../outside.rs"), "OUTSIDE_ROOT"),
+            (format!("{dots}../missing.rs"), "OUTSIDE_ROOT"),
+            (
+                format!("{}etc/passwd", "/".repeat(2 * times)),
+                "OUTSIDE_ROOT",
+            ),
+            (format!("{dots}link/a.rs"), "SYMLINK_REFUSED"),
+            (format!("{dots}keys/a.rs"), "POLICY_DENIED"),
+            (format!("{deep}.env"), "SECRET_DENIED"),
+            (format!("{deep}.ssh/a.rs"), "SECRET_DENIED"),
+            (format!(".ssh/{deep}a.rs"), "SECRET_DENIED"),
+            (format!("{deep}my-secrets.yaml"), "SECRET_DENIED"),
+            (
+                format!("{deep}{}../outside.rs", "../".repeat(times)),
+                "OUTSIDE_ROOT",
+            ),
+            (format!("keys/{deep}a.rs"), "POLICY_DENIED"),
+            (format!("link/{deep}a.rs"), "SYMLINK_REFUSED"),
+            (format!("{deep}a.rs"), "NOT_FOUND"),
+            (format!("{dots}a.rs"), "OK"),
+        ] {
+            let end = path.get(path.len() - 9..).unwrap();
+            let what = format!("{times}: {path:.9}…{end}");
+            assert_eq!(slice(&workspace, &path), code, "{what}");
+            let listed = outline(&workspace, &[&path]);
+            let refs = workspace.refs_listed("hunter2", &list(&[&path]), &[]);
+            let refs = refs.unwrap();
+            let refused = match code {
+                "OK" | "NOT_FOUND" => vec![],
+                _ => vec![code],
+            };
+            assert_eq!(codes(&listed.errors), refused, "{what}");
+            assert_eq!(codes(&refs.errors), refused, "{what}");
+            let missing = usize::from(code == "NOT_FOUND");
+            assert_eq!(listed.skipped.missing, missing, "{what}");
+            assert_eq!(listed.files.len(), usize::from(code == "OK"), "{what}");
+            assert!(listed.errors.iter().all(|e| e.to_string().len() < 700));
+        }
+    }
+}
+
+#[test]
+fn an_absolute_path_does_not_count_the_root_twice() {
+    // Two of these do not fit into the longest path of macOS, or of Linux.
+    let max = usize::try_from(libc::PATH_MAX).unwrap();
+    let project = Project::new(&[]);
+    let mut root = fs::canonicalize(project.0.path()).unwrap();
+    while root.as_os_str().len() < max * 6 / 10 {
+        root.push("d".repeat(100));
+    }
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("file.rs");
+    fs::write(&file, "fn hunter2() {}\n").unwrap();
+    let workspace = Workspace::open(Some(&root), Policy::default()).unwrap();
+    let paths = [file.to_str().unwrap()];
+    assert_eq!(shown(&outline(&workspace, &paths)), ["file.rs"]);
+    let refs = workspace.refs_listed("hunter2", &list(&paths), &[]);
+    assert_eq!(refs.unwrap().total(), 1);
+}
+
+#[test]
 fn rules_that_cannot_be_read_are_not_skipped_for_a_list() {
     let project = Project::new(&["bad/a.rs", "a.rs"]);
     project.write("bad/.deny", "?");

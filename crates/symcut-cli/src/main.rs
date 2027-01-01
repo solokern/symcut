@@ -43,14 +43,15 @@ fn main() -> ExitCode {
     let mut errors = io::stderr().lock();
     for problem in &problems {
         // Nothing useful is left to do when standard error is closed.
-        let _ = writeln!(errors, "symcut: {}: {}", problem.code, problem.message);
+        let message = render::printable(&problem.message);
+        let _ = writeln!(errors, "symcut: {}: {message}", problem.code);
     }
-    if json {
-        let line = serde_json::to_string(&document).unwrap_or_default() + "\n";
-        print(&line, exit)
+    let shown = if json {
+        render::json(&document) + "\n"
     } else {
-        print(&render::Text(&document).to_string(), exit)
-    }
+        render::text(&document)
+    };
+    print(&shown, exit)
 }
 
 /// A reader such as `head` may close the pipe early. That is not an error.

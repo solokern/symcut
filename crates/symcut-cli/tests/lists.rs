@@ -85,6 +85,56 @@ fn a_refusal_in_a_list_is_loud_and_hides_nothing_else() {
 }
 
 #[test]
+fn padding_does_not_turn_a_refusal_into_a_missing_file() {
+    let project = changed();
+    project.write("sub/a.rs", "pub fn load() {}\n");
+    project.write(".env", "KEY=1\n");
+    let dots = "./".repeat(520);
+    for (path, code) in [
+        (format!("{dots}.env"), "SECRET_DENIED"),
+        (format!("{dots}../outside.rs"), "OUTSIDE_ROOT"),
+        (format!("{}etc/passwd", "/".repeat(1024)), "OUTSIDE_ROOT"),
+    ] {
+        for args in [&LISTED[..], &["refs", "load", "--files-from", "-"]] {
+            let run = project.pipe_in("sub", args, std::iter::once(path.clone().into_bytes()));
+            assert_eq!(run.code, 3, "{code}: {}", run.out);
+            assert!(
+                run.err.starts_with(&format!("symcut: {code}: ")),
+                "{}",
+                run.err
+            );
+            assert!(!run.out.contains("missing"), "{}", run.out);
+        }
+    }
+}
+
+#[test]
+fn an_absolute_path_in_a_deep_root_is_found() {
+    let project = Project::new(&[]);
+    // Together with itself it is longer than any path on macOS, by itself it is not.
+    let mut root = std::fs::canonicalize(project.path(".")).unwrap();
+    while root.as_os_str().len() < 510 {
+        root.push("d".repeat(99));
+    }
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("file.rs");
+    std::fs::write(&file, "fn load() {}\n").unwrap();
+    let (root, file) = (root.to_str().unwrap(), file.to_str().unwrap());
+    let run = project.pipe(&[&LISTED[..], &["--root", root]].concat(), file.as_bytes());
+    assert_eq!(
+        (run.code, run.out.as_str()),
+        (0, "file.rs (1 lines, rust)\n 1 fn load()\n")
+    );
+    let refs = ["refs", "load", "--files-from", "-", "--root", root];
+    let run = project.pipe(&refs, file.as_bytes());
+    assert!(
+        run.out.ends_with("1 found, 1 files searched\n"),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
 fn a_list_and_paths_do_not_mix() {
     let project = changed();
     for args in [
@@ -155,6 +205,69 @@ fn a_budget_holds_and_repeats_in_a_large_repository() {
             assert!(out.contains("early"), "{out}");
             assert_eq!(project.run(&args).out, out);
         }
+    }
+}
+
+#[test]
+fn a_budget_holds_when_every_number_is_large() {
+    let project = Project::new(&[]);
+    // The longest line that a file can start with, and the longest name that leaves room for it.
+    let first = "packages/first/longnam.ts";
+    project.write(first, &"function f() {}\n".repeat(12_345));
+    for file in 0..100 {
+        project.write(&format!("src/f{file}.ts"), "function f() {}\n");
+    }
+    let mut list = format!("{first}\n");
+    list.push_str(&"src\n".repeat(1_000));
+    list.push_str(&"gone.ts\n".repeat(20_000));
+    list.extend((0..100).map(|file| format!("src/f{file}.ts\n")));
+    for budget in [100, 120, 200] {
+        let tokens = budget.to_string();
+        for form in [&[][..], &["--json"]] {
+            let args = [&LISTED[..], &["--budget", &tokens], form].concat();
+            let run = project.pipe(&args, list.as_bytes());
+            assert_eq!(run.code, 0);
+            assert!(
+                run.out.len() <= budget * 4,
+                "{} bytes for {budget}",
+                run.out.len()
+            );
+            assert!(run.out.contains("early"), "{}", run.out);
+        }
+    }
+}
+
+#[test]
+fn what_is_shown_is_the_beginning_without_gaps() {
+    let long = format!("b{}.rs", "b".repeat(200));
+    let names = ["a.rs", &long, "c.rs", "d.rs"];
+    let project = Project::new(&names.map(|name| (name, "fn f() {}\n")));
+    for form in [&[][..], &["--json"]] {
+        // The second one does not fit. The third one would.
+        for (budget, shown) in [("125", 1), ("1000", 4)] {
+            let run = project.run(&[&["outline", ".", "--budget", budget], form].concat());
+            let found = names.map(|name| run.out.contains(name));
+            let expected = [0, 1, 2, 3].map(|at| at < shown);
+            assert_eq!(found, expected, "{budget} {form:?}: {}", run.out);
+        }
+        let run = project.run(&["outline", ".", "--budget", "125"]);
+        assert!(run.out.contains("… 3 files"), "{}", run.out);
+    }
+}
+
+#[test]
+fn names_that_json_has_to_escape_stay_within_the_budget() {
+    let project = Project::new(&[]);
+    for file in 0..40 {
+        project.write(&format!("{}{file:02}.rs", "\"\\".repeat(20)), "fn f() {}\n");
+    }
+    for budget in [150, 300, 600] {
+        let run = project.run(&["outline", ".", "--json", "--budget", &budget.to_string()]);
+        assert!(
+            run.out.len() <= budget * 4,
+            "{} bytes for {budget}",
+            run.out.len()
+        );
     }
 }
 

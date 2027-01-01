@@ -22,20 +22,25 @@ program built on it gets the same protection. Lints in [`Cargo.toml`](Cargo.toml
  directory ──► walk ───────────────┘
 ```
 
-### Paths: `workspace.rs`, `walk.rs`, `select.rs`, `policy/`
+### Paths: `workspace.rs`, `names.rs`, `trail.rs`, `walk.rs`, `select.rs`, `policy/`
 
 A `Target` is a path that passed every check, and only `Workspace::resolve` and the walker make one.
 Code that reads files takes a `Target`, so forgetting the check does not compile.
 
 `resolve` judges a path as it was written, refuses it when a symlink is on the way, and judges the place
 that the system finds for it. Links above the root are the one exception, because `/tmp` is a link on
-macOS. The walker is written here rather than taken from a crate because each entry needs the same
+macOS. What names alone can tell is in `names.rs`. It is asked about every path, also about one that is
+too long to open: padding must not turn a refusal into a missing file.
+
+`trail.rs` follows a path on the disk one name at a time and remembers each place. `a/../a/../b.rs` looks
+at `a` once, and so do a thousand paths below it, so the time for a list grows with its length and not with
+the depth of the directories it names. What was remembered is dropped after 1,024 paths. The walker is written here rather than taken from a crate because each entry needs the same
 judgment, and because what was left out has to be counted. `select.rs` turns the paths given to
 `outline` and `refs` into files, so both take them alike.
 
 A directory may bring its own rules (`policy/local.rs`). The walker sees such a file in the listing it
 has read anyway, so directories without one cost nothing. `resolve` looks for one in each directory
-between the root and the path.
+between the root and the path, up to the first name that is missing, a file or a link.
 
 Both the walk and `select.rs` are iterators, so nothing is listed before somebody asks for the next file. The
 entries of a directory are sorted so that going into each subdirectory as it comes yields files in path
@@ -101,11 +106,14 @@ Fields come last, so that they never cost a method its place. Whatever is left o
 definitions apart.
 
 Since headers come first, the output is full as soon as one of them does not fit. That is when the library
-is told to stop.
+is told to stop, and no later file is shown, so the files in an outline are always the first ones. The room
+for what surrounds the files is measured on the real closing lines or JSON, with the largest numbers they can
+have.
 
 ### Output: `output.rs`, `render.rs`
 
-Text and JSON are made from the same values. The JSON Schema is generated from their types, checked in
+Text and JSON are made from the same values. Characters that alter how a terminal shows the rest, such as
+escapes and the marks that turn the direction of text around, are left out of text and escaped in JSON. The JSON Schema is generated from their types, checked in
 at [`schemas/v1.output.schema.json`](schemas/v1.output.schema.json) and compared in a test. Within
 schema version 1, fields are only added.
 

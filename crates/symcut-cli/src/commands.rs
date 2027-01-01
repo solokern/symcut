@@ -3,11 +3,12 @@
 use crate::{
     args::{self, Common, Listed},
     config::{self, Config, Limits},
-    fit::{self, Form, Space},
+    fit::{self, Fitted, Form, Space},
     output::{
         ConfigDocument, Document, ErrorDocument, Location, OutlineDocument, Problem, RefsDocument,
         RefsFile, RefsLine, SchemaVersion, SliceDocument, SliceMatch,
     },
+    render,
 };
 use std::{
     io::{self, IsTerminal},
@@ -167,22 +168,37 @@ pub(crate) fn outline(args: &args::Outline) -> Attempt {
         problems.push(Problem::new("NOT_FOUND", message));
         exit = Exit::NotFound;
     }
-    let fitted = fit::fit(report.files, space, form);
-    // At least one more was seen when the walk stopped.
-    let omitted_files = fitted.omitted_files + usize::from(report.stopped_early);
-    let document = Document::Outline(OutlineDocument {
-        schema_version: SchemaVersion,
-        files: fitted.files,
-        omitted: omitted_files + fitted.omitted_symbols,
-        omitted_files,
-        omitted_symbols: fitted.omitted_symbols,
-        stopped_early: report.stopped_early,
-        hint: report.stopped_early.then_some(NARROW),
-        skipped: report.skipped.into(),
-        errors: problems.clone(),
-    });
+    let (stopped_early, skipped) = (report.stopped_early, report.skipped);
+    let document = |fitted: Fitted, errors: Vec<Problem>| {
+        // At least one more was seen when the walk stopped.
+        let omitted_files = fitted.omitted_files + usize::from(stopped_early);
+        Document::Outline(OutlineDocument {
+            schema_version: SchemaVersion,
+            files: fitted.files,
+            omitted: omitted_files + fitted.omitted_symbols,
+            omitted_files,
+            omitted_symbols: fitted.omitted_symbols,
+            stopped_early,
+            hint: stopped_early.then_some(NARROW),
+            skipped: skipped.into(),
+            errors,
+        })
+    };
+    // Measured with the largest numbers it can have, so that no field is forgotten. Errors are shown
+    // whatever the budget is.
+    let nothing_fits = Fitted {
+        files: Vec::new(),
+        omitted_files: report.files.len(),
+        omitted_symbols: report.files.iter().map(|f| f.outline.symbols.len()).sum(),
+    };
+    let frame = document(nothing_fits, Vec::new());
+    let reserved = match form {
+        Form::Text => render::text(&frame).len(),
+        Form::Json => render::json(&frame).len() + 1,
+    };
+    let fitted = fit::fit(report.files, space, form, reserved);
     Ok(Reply {
-        document,
+        document: document(fitted, problems.clone()),
         problems,
         exit,
     })

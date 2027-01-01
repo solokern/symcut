@@ -24,13 +24,13 @@ stranger.
 | A path outside the project | Refused, with the same answer whether or not the file exists. The project is `--root`, or the current directory without it |
 | A file swapped for a link, a pipe or a device | Opened with `O_NOFOLLOW` and `O_NONBLOCK`, then checked and read through the same descriptor |
 | A huge or growing file | Refused over 2 MiB, or over the configured limit, which cannot exceed 16 MiB |
-| A list of paths for `--files-from` that names secrets, links or places outside | Each path passes the same checks as one that is typed, and is refused with the same answer and exit code. After 20 refusals the others are only counted |
+| A list of paths for `--files-from` that names secrets, links or places outside | Each path passes the same checks as one that is typed, however long it is, and is refused with the same answer and exit code. After 20 refusals the others are only counted |
 | A list that is itself a secret, a link or outside | The file with the list passes those checks too. Only `-`, standard input, is taken as it is |
-| A list without an end, or made to be slow | Refused over 16 MiB, and cut after `max_files` paths. Directories in it are not walked, and long paths to nowhere cost no more than short ones |
+| A list without an end, or made to be slow | Refused over 16 MiB, and cut after `max_files` paths. Directories in it are not walked, and each place on the disk is looked up once for many paths, whatever leads there |
 | Source code made to hang or crash the parser | Work per byte is capped, parsing and scanning stop after 5 seconds, lines of 64 KiB or more are not parsed, trees are walked without recursion, and nesting is capped |
 | A hostile `.symcut.toml` | It can only lower limits and add patterns. Unknown keys and links are refused |
 | A `.symcut.toml` further down that denies files | Its patterns hold for its directory however symcut is started: from the top, with `--root`, or inside. One that cannot be read stops the command, so a broken deny list is not passed over. An outline that is full before its turn comes does not read anything in that directory |
-| Escape sequences in source code or file names | Control characters are removed from text output |
+| Escape sequences in source code or file names, or marks that turn the direction of text around, so that `rs.txt` reads as `txt.sr` | Both are removed from text output and error messages, and escaped in JSON |
 
 symcut has no network code, starts no other program and writes no files. To work with git, it reads a list
 of paths that you pipe in. Its own crates forbid

@@ -12,7 +12,15 @@ All notable changes to this project are listed here. Versions follow
 - `refs` is faster in large repositories and holds only a few files in memory at a time
 - A walk that `max_files` cuts short keeps the first files in path order. Before, files came before
   directories
-- `symcut-core`: `Workspace::outline_until`, `outline_listed`, `refs_listed`, `path_list` and `PathList`
+- Marks that turn the direction of text around are left out of text and messages, and escaped in JSON
+- Files in an outline with a budget are always the first ones. Before, a later file with a shorter name could
+  take the place of one that did not fit
+- `refs` finds the definition on a line of 64 KiB or more behind any number of uses
+- Nothing is behind a file: `a.rs/../b.rs` does not exist. On macOS it did, and a link after such a `..` was
+  not noticed
+- Rules of a directory behind a link are not read, also not for a path that does not exist
+- `symcut-core`: `Workspace::outline_until`, `outline_listed`, `refs_listed`, `path_list`, `PathList` and
+  `alters_display`
 
 ## 0.1.0 - 2026-12-31
 

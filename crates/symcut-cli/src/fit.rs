@@ -5,12 +5,16 @@
 //! place. Fields and other stored state come last: a method says more about a type than one of
 //! its fields. What does not fit is counted, never dropped silently.
 
-use crate::output::{OutlineFile, OutlineSymbol};
+use crate::{
+    output::{OutlineFile, OutlineSymbol},
+    render,
+};
 use symcut_core::{FileOutline, Symbol};
 
 /// A common estimate for source code and English.
 const BYTES_PER_TOKEN: usize = 4;
-/// Kept free for the closing lines, or for the JSON around the files.
+/// Kept free for the closing lines, or for the JSON around the files. Enough for small numbers; what
+/// is really needed is measured when everything is known.
 const RESERVED_BYTES: usize = 280;
 
 /// The form in which the outline will be printed, which decides what a line costs.
@@ -55,11 +59,11 @@ struct Room {
 }
 
 impl Room {
-    fn new(space: Space) -> Self {
+    fn new(space: Space, reserved: usize) -> Self {
         let bytes = space.tokens.saturating_mul(BYTES_PER_TOKEN);
         Self {
             lines: space.lines,
-            bytes: bytes.saturating_sub(RESERVED_BYTES),
+            bytes: bytes.saturating_sub(reserved.max(RESERVED_BYTES)),
         }
     }
 
@@ -108,28 +112,32 @@ impl Plan {
 /// line is taken. Every file gets its line before any definition does, so the definitions in `files`
 /// do not matter here.
 pub(crate) fn is_full(files: &[FileOutline], space: Space, form: Form) -> bool {
-    let mut room = Room::new(space);
+    let mut room = Room::new(space, 0);
     let all_fit = files.iter().all(|file| room.take(header_cost(file, form)));
     !all_fit || room.lines == 0
 }
 
-pub(crate) fn fit(files: Vec<FileOutline>, space: Space, form: Form) -> Fitted {
-    let mut room = Room::new(space);
+/// `reserved` is the number of bytes that are printed besides the files.
+pub(crate) fn fit(files: Vec<FileOutline>, space: Space, form: Form, reserved: usize) -> Fitted {
+    let mut room = Room::new(space, reserved);
     let mut fitted = Fitted::default();
     let mut planned: Vec<(FileOutline, Plan)> = Vec::new();
-    for file in files {
-        if room.take(header_cost(&file, form)) {
-            let mut costs = Vec::new();
-            measure(&file.outline.symbols, 0, form, &mut costs);
-            costs.truncate(space.depth);
-            let plan = Plan {
-                costs,
-                ..Plan::default()
-            };
-            planned.push((file, plan));
-        } else {
-            fitted.omitted_files += 1;
+    let mut files = files.into_iter();
+    while let Some(file) = files.next() {
+        if !room.take(header_cost(&file, form)) {
+            // A later file with a shorter name might fit, but then nobody could tell which ones are
+            // missing. What is shown is always the beginning.
+            fitted.omitted_files = 1 + files.len();
+            break;
         }
+        let mut costs = Vec::new();
+        measure(&file.outline.symbols, 0, form, &mut costs);
+        costs.truncate(space.depth);
+        let plan = Plan {
+            costs,
+            ..Plan::default()
+        };
+        planned.push((file, plan));
     }
     let deepest = planned.iter().map(|(_, plan)| plan.costs.len()).max();
     for level in 0..deepest.unwrap_or(0) {
@@ -258,9 +266,13 @@ fn header_cost(file: &FileOutline, form: Form) -> Cost {
         Form::Text => " (12345 lines, typescript, partial parse, +12345)\n".len(),
         Form::Json => r#"{"path":"","language":"typescript","lines":12345,"partial":false,"symbols":[],"omitted":12345},"#.len(),
     };
+    let escapes = match form {
+        Form::Text => 0,
+        Form::Json => file.path.matches(['"', '\\']).count(),
+    };
     Cost {
         lines: 1,
-        bytes: file.path.len() + labels,
+        bytes: file.path.len() + escapes + labels,
     }
 }
 
@@ -272,8 +284,7 @@ fn symbol_cost(symbol: &Symbol, level: usize, form: Form) -> Cost {
             level + attributes + symbol.signature.len() + " 12345-12345  (+12345)\n".len()
         }
         Form::Json => {
-            let row = serde_json::to_string(&convert(symbol, Open::default()));
-            row.map_or(0, |json| json.len()) + r#","children":[],"#.len()
+            render::json(&convert(symbol, Open::default())).len() + r#","children":[],"#.len()
         }
     };
     Cost { lines: 1, bytes }

@@ -2,12 +2,14 @@
 
 use crate::{
     Language, Policy, Result, Workspace,
+    names::is_source,
     policy::{
         Local, Place,
         denylist::{is_always_denied_in, is_denied_unless_source},
     },
     reader, text,
-    workspace::{Target, is_source},
+    trail::Known,
+    workspace::Target,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::{
@@ -292,7 +294,7 @@ fn start(workspace: &Workspace, top: &Target) -> Result<Directory> {
             .iter()
             .any(|n| is_denied_unless_source(&n.to_string_lossy())),
         ignores: above.into_iter().filter_map(gitignore).collect(),
-        rules: workspace.rules_above(&top.path, &top.relative)?,
+        rules: Known::new(workspace).rules_above(&top.path)?.to_vec(),
     })
 }
 
