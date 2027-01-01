@@ -1,7 +1,7 @@
 //! Runs a command and turns the result into a document and an exit code.
 
 use crate::{
-    args::{self, Common},
+    args::{self, Common, Listed},
     config::{self, Config, Limits},
     fit::{self, Form, Space},
     output::{
@@ -9,8 +9,15 @@ use crate::{
         RefsFile, RefsLine, SchemaVersion, SliceDocument, SliceMatch,
     },
 };
-use std::num::NonZeroUsize;
-use symcut_core::{Error, FileRefs, Policy, Slice, Workspace};
+use std::{
+    io::{self, IsTerminal},
+    num::NonZeroUsize,
+    path::Path,
+};
+use symcut_core::{Error, FileOutline, FileRefs, PathList, Policy, Separator, Slice, Workspace};
+
+/// What to do when an outline was full before the last file.
+const NARROW: &str = "outline a subdirectory, or pass --files-from";
 
 /// How a run ended. Part of the public interface, like the JSON output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,16 +116,33 @@ fn open(
     Ok((workspace.with_policy(policy), config))
 }
 
+/// The list of `--files-from`, if there is one.
+fn list(workspace: &Workspace, listed: &Listed) -> Result<Option<PathList>, Failure> {
+    let Some(from) = &listed.files_from else {
+        return Ok(None);
+    };
+    let separator = if listed.null {
+        Separator::Nul
+    } else {
+        Separator::Newline
+    };
+    if from != Path::new("-") {
+        return Ok(Some(workspace.path_list(from, separator)?));
+    }
+    let input = io::stdin().lock();
+    if input.is_terminal() {
+        // An agent would wait here for ever.
+        return Err(Failure {
+            problem: Problem::new("INVALID_LIST", "pipe a list of paths into `-`".to_owned()),
+            exit: Exit::Usage,
+        });
+    }
+    Ok(Some(PathList::read(input, separator)?))
+}
+
 pub(crate) fn outline(args: &args::Outline) -> Attempt {
     let (workspace, config) = open(&args.common, args.limits())?;
-    let report = workspace.outline(&args.paths, &args.lang);
-    let mut problems: Vec<Problem> = report.errors.iter().map(Problem::from).collect();
-    let mut exit = worst(&report.errors, Exit::Ok);
-    if report.files.is_empty() && problems.is_empty() {
-        let message = "no source files here".to_owned();
-        problems.push(Problem::new("NOT_FOUND", message));
-        exit = Exit::NotFound;
-    }
+    let list = list(&workspace, &args.listed)?;
     let limits = config.limits;
     let space = Space {
         lines: limits.max_lines.value,
@@ -130,13 +154,30 @@ pub(crate) fn outline(args: &args::Outline) -> Attempt {
     } else {
         Form::Text
     };
+    let enough = |files: &[FileOutline]| fit::is_full(files, space, form);
+    let report = match &list {
+        Some(list) => workspace.outline_listed(list, &args.lang, enough),
+        None => workspace.outline_until(&args.paths, &args.lang, enough),
+    };
+    let mut problems: Vec<Problem> = report.errors.iter().map(Problem::from).collect();
+    let mut exit = worst(&report.errors, Exit::Ok);
+    // A list may well hold no source code, or nothing at all: then nothing of interest changed.
+    if report.files.is_empty() && problems.is_empty() && list.is_none() {
+        let message = "no source files here".to_owned();
+        problems.push(Problem::new("NOT_FOUND", message));
+        exit = Exit::NotFound;
+    }
     let fitted = fit::fit(report.files, space, form);
+    // At least one more was seen when the walk stopped.
+    let omitted_files = fitted.omitted_files + usize::from(report.stopped_early);
     let document = Document::Outline(OutlineDocument {
         schema_version: SchemaVersion,
         files: fitted.files,
-        omitted: fitted.omitted_files + fitted.omitted_symbols,
-        omitted_files: fitted.omitted_files,
+        omitted: omitted_files + fitted.omitted_symbols,
+        omitted_files,
         omitted_symbols: fitted.omitted_symbols,
+        stopped_early: report.stopped_early,
+        hint: report.stopped_early.then_some(NARROW),
         skipped: report.skipped.into(),
         errors: problems.clone(),
     });
@@ -172,9 +213,18 @@ fn slice_match(slice: Slice) -> SliceMatch {
 
 pub(crate) fn refs(args: &args::Refs) -> Attempt {
     let (workspace, config) = open(&args.common, args.limits())?;
-    let report = workspace.refs_in(&args.symbol, &args.paths, &args.lang)?;
+    let list = list(&workspace, &args.listed)?;
+    let report = match &list {
+        Some(list) => workspace.refs_listed(&args.symbol, list, &args.lang)?,
+        None => workspace.refs_in(&args.symbol, &args.paths, &args.lang)?,
+    };
     let total = report.total();
-    let found = if total == 0 { Exit::NotFound } else { Exit::Ok };
+    // A list without source code is an answer too: then nothing of interest changed.
+    let found = if total > 0 || (list.is_some() && report.scanned == 0) {
+        Exit::Ok
+    } else {
+        Exit::NotFound
+    };
     let exit = worst(&report.errors, found);
     let problems: Vec<Problem> = report.errors.iter().map(Problem::from).collect();
     let max = config.limits.max_refs.value;

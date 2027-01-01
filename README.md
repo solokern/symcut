@@ -97,6 +97,7 @@ gh attestation verify symcut-x86_64-unknown-linux-musl.tar.xz --repo solokern/sy
 | `symcut outline <path...>` | Signatures, attributes, fields and line ranges of files or directories |
 | `symcut slice <file> <symbol>` | The source of one definition, `open` or `Store.open`, with its comment |
 | `symcut refs <symbol> [path...]` | Each use of a name, by file, with the definition around it. Everywhere, or only in these files and directories |
+| `symcut outline --files-from -`, `symcut refs <symbol> --files-from -` | The same for the files that another program names |
 | `symcut config --show` | The settings in force and where each comes from |
 | `symcut agent-guide` | Instructions for `AGENTS.md`, `CLAUDE.md` or `.cursorrules` |
 | `symcut --schema` | The JSON Schema of `--json` output |
@@ -108,6 +109,8 @@ gh attestation verify symcut-x86_64-unknown-linux-musl.tar.xz --repo solokern/sy
 | `--preset <name>` | outline, slice, refs, config | `default`, `strict`, `ios`, `web`, `rust` or `python` |
 | `--budget <tokens>` | outline | Fits the output into about this many tokens, folding fields and deep levels first |
 | `--depth <n>`, `--max-lines <n>` | outline | Limit nesting and lines |
+| `--files-from <list>` | outline, refs | Takes the files from a list, one path per line. `-` is standard input |
+| `-0`, `--null` | outline, refs | The list separates paths with NUL bytes, as `git diff -z` does |
 | `--lang <lang,...>` | outline, refs | Only these languages |
 | `--lang <lang>` | outline, slice, refs | The language of a file whose extension says nothing: `bin/deploy --lang shell` |
 | `--context <n>` | slice | Adds lines before and after |
@@ -116,7 +119,8 @@ gh attestation verify symcut-x86_64-unknown-linux-musl.tar.xz --repo solokern/sy
 `agent-guide` and `--schema` take no options.
 
 Nothing is cut silently: folded definitions show as `(+3)`, and whatever a limit leaves out is
-counted, as in `… 13 files and 75 definitions omitted`. A name that `slice` does not find comes back
+counted, as in `… 13 files and 75 definitions omitted`. When the output is full before the last file, the
+rest is not read, and the count starts with `at least`. A name that `slice` does not find comes back
 with suggestions, as in `similar: InventoryStore.reserve (82-103)`.
 
 | Exit code | Meaning |
@@ -125,6 +129,52 @@ with suggestions, as in `similar: InventoryStore.reserve (82-103)`.
 | 1 | No such file or symbol, or the file cannot be read |
 | 2 | Wrong usage, an unknown language, or a file that is not text |
 | 3 | Refused: a secret, a symlink, a path outside the root, a file over the size limit, or a bad config |
+
+## Large repositories
+
+An outline costs what it prints, not what the repository holds. The walk goes in path order and stops
+when there is no room for another file:
+
+```text
+… at least 86 files omitted, walk stopped early (try a <subdir>, --files-from -, or raise --budget/--max-lines)
+```
+
+With `--json` that is `"stopped_early": true` and a `hint`. Where the walk stops does not depend on the
+machine, so the same question gets the same answer.
+
+To look only at what changed, pipe in a list. symcut starts no other program, git included:
+
+```sh
+git diff --name-only -z main...HEAD | symcut outline --files-from - -0
+git diff --name-only -z main...HEAD | symcut refs Store --files-from - -0
+git status --porcelain --no-renames -uall | cut -c4- | symcut outline --files-from -
+```
+
+- git names files from the top of the repository. Start symcut there, or add `--relative` to `git diff`.
+- `-z` with `-0` is the safe pair. Without it, git puts quotes around names that are not plain ASCII.
+- Files in other formats are passed over. Deleted files are counted, as in `skipped 2 missing`. With
+  `--lang`, only those languages are read.
+- Every path passes the same checks as one that is typed. A secret, a symlink or a path outside the root is
+  reported and makes the exit code 3, and the other files are still shown.
+- An empty list, or one without source code, is no error: the exit code is 0.
+- A list holds at most 16 MiB and `max_files` paths, so a pipe without an end does no harm.
+
+<!-- scale:start -->
+| Command | 100 files | 1000 files | 10000 files | 100000 files |
+|---|--:|--:|--:|--:|
+| `symcut outline .` | 13.5 | 30.3 | 22.3 | 21.1 |
+| `symcut outline . --budget 4000` | 13.2 | 18.4 | 13.1 | 12.2 |
+| `symcut outline --files-from - <changed.txt` | 11.1 | 8.7 | 5.9 | 5.9 |
+| `symcut slice packages/team000/module00/file000001.rs Store1.get3` | 8.7 | 7.9 | 5.6 | 5.1 |
+| `symcut refs TargetSymbol` | 11.2 | 18.6 | 72.8 | 1224.0 |
+| `symcut refs TargetSymbol --files-from - <changed.txt` | 10.3 | 7.7 | 5.5 | 5.6 |
+
+Median milliseconds of 11 runs on Darwin arm64, including the start of the process. The files are made up, about 1.6 kB each. `changed.txt` names ten of them.
+<!-- scale:end -->
+
+Outlines and lists stay flat. `refs` has to read every file, so it grows with the repository. Other
+programs kept this computer busy during the run: when it is quiet, `refs` over 10,000 files takes about
+50 ms.
 
 ## Languages
 
@@ -158,6 +208,9 @@ instead of bodies, usually for a small fraction of the tokens.
 - Line numbers are 1-based and match the file, so `40-58` can go straight to an editor.
 - `(+3)` means three nested definitions are folded. Raise `--depth`, or slice the symbol.
 - Large directory: add `--budget 2000` to cap the output at about 2000 tokens.
+- `walk stopped early` means the output was full before the last file. Outline a subdirectory.
+- Only what changed: `git diff --relative --name-only main...HEAD | symcut outline --files-from -`.
+  `symcut refs <symbol> --files-from -` works the same way. `skipped 2 missing` are deleted files.
 - Only one language: add `--lang ts`. A file without an extension needs it too: `--lang shell`.
 - Paths cannot leave the current directory. For another project: add `--root <dir>`.
 - To process the output in a program: add `--json`.
@@ -174,28 +227,28 @@ and its test fixtures.
 <!-- bench:start -->
 | Question | Command | Lines | Bytes | Tokens | Median ms | Saved |
 |---|---|--:|--:|--:|--:|--:|
-| What does this library define? | `find src -name '*.rs' -exec cat {} +` | 6,039 | 211,871 | 52,968 | 7.7 |  |
-|  | `symcut outline src` | 400 | 22,873 | 5,719 | 11.3 | **89%** |
-| The same, in 1,000 tokens | `find src -name '*.rs' -exec cat {} +` | 6,039 | 211,871 | 52,968 | 7.7 |  |
-|  | `symcut outline src --budget 1000` | 57 | 2,574 | 644 | 11.4 | **99%** |
-| What is in this Rust file? | `cat workspace.rs` | 422 | 14,611 | 3,653 | 4.6 |  |
-|  | `symcut outline workspace.rs` | 37 | 1,917 | 480 | 6.6 | **87%** |
-| How does this method work? | `cat workspace.rs` | 422 | 14,611 | 3,653 | 4.6 |  |
-|  | `symcut slice workspace.rs Workspace.resolve` | 69 | 2,932 | 733 | 6.6 | **80%** |
-| Which functions use this type? | `grep -rlw Skipped . \| xargs cat` | 1,171 | 40,390 | 10,098 | 8.5 |  |
-|  | `symcut refs Skipped` | 20 | 897 | 225 | 7.8 | **98%** |
-| Which lines mention this type? | `grep -rnw Skipped .` | 13 | 853 | 214 | 6.4 |  |
-|  | `symcut refs Skipped` | 20 | 897 | 225 | 7.8 | **-5%** |
-| What is in this Swift file? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 4.6 |  |
-|  | `symcut outline InventoryStore.swift` | 40 | 1,977 | 495 | 6.8 | **55%** |
-| How does this method work? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 4.7 |  |
-|  | `symcut slice InventoryStore.swift InventoryStore.reserve` | 23 | 866 | 217 | 6.7 | **80%** |
-| What is in this TypeScript file? | `cat api-client.ts` | 143 | 4,333 | 1,084 | 4.6 |  |
-|  | `symcut outline api-client.ts` | 44 | 2,047 | 512 | 6.1 | **53%** |
-| What is in this Go file? | `cat scheduler.go` | 178 | 3,533 | 884 | 4.6 |  |
-|  | `symcut outline scheduler.go` | 41 | 1,483 | 371 | 6.0 | **58%** |
-| What is in this Python file? | `cat pipeline.py` | 129 | 3,755 | 939 | 4.5 |  |
-|  | `symcut outline pipeline.py` | 28 | 1,330 | 333 | 5.9 | **65%** |
+| What does this library define? | `find src -name '*.rs' -exec cat {} +` | 6,899 | 244,035 | 61,009 | 6.9 |  |
+|  | `symcut outline src` | 400 | 22,099 | 5,525 | 10.6 | **91%** |
+| The same, in 1,000 tokens | `find src -name '*.rs' -exec cat {} +` | 6,899 | 244,035 | 61,009 | 7.0 |  |
+|  | `symcut outline src --budget 1000` | 57 | 2,576 | 644 | 10.8 | **99%** |
+| What is in this Rust file? | `cat workspace.rs` | 452 | 16,338 | 4,085 | 4.2 |  |
+|  | `symcut outline workspace.rs` | 39 | 2,002 | 501 | 6.3 | **88%** |
+| How does this method work? | `cat workspace.rs` | 452 | 16,338 | 4,085 | 4.1 |  |
+|  | `symcut slice workspace.rs Workspace.resolve` | 69 | 2,932 | 733 | 6.2 | **82%** |
+| Which functions use this type? | `grep -rlw Skipped . \| xargs cat` | 1,403 | 49,134 | 12,284 | 7.8 |  |
+|  | `symcut refs Skipped` | 21 | 861 | 216 | 6.7 | **98%** |
+| Which lines mention this type? | `grep -rnw Skipped .` | 14 | 861 | 216 | 6.0 |  |
+|  | `symcut refs Skipped` | 21 | 861 | 216 | 6.7 | **0%** |
+| What is in this Swift file? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 4.2 |  |
+|  | `symcut outline InventoryStore.swift` | 40 | 1,977 | 495 | 6.1 | **55%** |
+| How does this method work? | `cat InventoryStore.swift` | 155 | 4,415 | 1,104 | 4.5 |  |
+|  | `symcut slice InventoryStore.swift InventoryStore.reserve` | 23 | 866 | 217 | 6.4 | **80%** |
+| What is in this TypeScript file? | `cat api-client.ts` | 143 | 4,333 | 1,084 | 4.5 |  |
+|  | `symcut outline api-client.ts` | 44 | 2,047 | 512 | 6.0 | **53%** |
+| What is in this Go file? | `cat scheduler.go` | 178 | 3,533 | 884 | 4.4 |  |
+|  | `symcut outline scheduler.go` | 41 | 1,483 | 371 | 5.8 | **58%** |
+| What is in this Python file? | `cat pipeline.py` | 129 | 3,755 | 939 | 4.4 |  |
+|  | `symcut outline pipeline.py` | 28 | 1,330 | 333 | 5.8 | **65%** |
 
 symcut 0.1.0 on Darwin arm64. Tokens are bytes ÷ 4. Times are medians of 31 runs and include starting the process.
 <!-- bench:end -->
@@ -227,7 +280,7 @@ budget = 2000            # tokens printed by outline, unlimited by default
 depth = 3                # levels printed by outline, unlimited by default
 max_refs = 50            # references printed by refs
 max_file_bytes = 2097152 # larger files are refused, 16 MiB at most
-max_files = 100000       # a directory walk stops here
+max_files = 100000       # a directory walk or a list of paths stops here
 
 [paths]
 ignore = ["vendor/", "*.gen.ts"] # left out of walks, readable when named
@@ -257,6 +310,8 @@ option, config file or preset can lower:
   out, and a symlink is refused wherever it leads.
 - **Agents can work in their worktrees.** `.claude`, `.codex` and `.gemini` are refused, except for
   what is inside `.claude/worktrees/<name>/` and the like, where the same rules hold as anywhere.
+- **A list is no way around it.** Paths from `--files-from` are checked one by one like those that are
+  typed, and so is the file that holds the list.
 - **One guarded read.** Each file is opened once, without following links, and must be a regular
   file within the size limit.
 

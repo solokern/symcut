@@ -53,11 +53,33 @@ pub(crate) struct Common {
     pub(crate) json: bool,
 }
 
+/// Paths that another program wrote.
 #[derive(Args, Debug)]
+pub(crate) struct Listed {
+    /// Take the files from this list, one path per line, or from standard input with `-`
+    #[arg(long, value_name = "LIST", conflicts_with = "paths")]
+    pub(crate) files_from: Option<PathBuf>,
+
+    /// The paths in the list end with a NUL byte, as written by `git diff -z`
+    // Not only `requires`: clap drops that when `paths` rules the list out.
+    #[arg(short = '0', long, requires = "files_from", conflicts_with = "paths")]
+    pub(crate) null: bool,
+}
+
+#[derive(Args, Debug)]
+#[command(
+    override_usage = "symcut outline [OPTIONS] <PATH>...\n       \
+                      symcut outline [OPTIONS] --files-from <LIST>",
+    after_help = "Stops as soon as the output is full, and says so. What changed on a branch:\n  \
+                  git diff --name-only -z main...HEAD | symcut outline --files-from - -0"
+)]
 pub(crate) struct Outline {
     /// Files or directories
-    #[arg(required = true, value_name = "PATH")]
+    #[arg(required_unless_present = "files_from", value_name = "PATH")]
     pub(crate) paths: Vec<PathBuf>,
+
+    #[command(flatten)]
+    pub(crate) listed: Listed,
 
     /// Show at most this many levels of nesting
     #[arg(long, value_name = "N")]
@@ -100,6 +122,12 @@ pub(crate) struct Slice {
 }
 
 #[derive(Args, Debug)]
+#[command(
+    override_usage = "symcut refs [OPTIONS] <SYMBOL> [PATH]...\n       \
+                      symcut refs [OPTIONS] <SYMBOL> --files-from <LIST>",
+    after_help = "Uses in what changed on a branch:\n  \
+                  git diff --name-only -z main...HEAD | symcut refs load --files-from - -0"
+)]
 pub(crate) struct Refs {
     /// The name, matched as a whole word
     pub(crate) symbol: String,
@@ -107,6 +135,9 @@ pub(crate) struct Refs {
     /// Files or directories to search
     #[arg(value_name = "PATH", default_value = ".")]
     pub(crate) paths: Vec<PathBuf>,
+
+    #[command(flatten)]
+    pub(crate) listed: Listed,
 
     /// Only these languages, comma separated. Also names the language of an unknown extension
     #[arg(long, value_name = "LANG", value_delimiter = ',', value_parser = parse_language)]

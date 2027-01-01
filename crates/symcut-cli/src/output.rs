@@ -53,11 +53,19 @@ pub(crate) struct OutlineDocument {
     pub(crate) files: Vec<OutlineFile>,
     /// The sum of `omitted_files` and `omitted_symbols`.
     pub(crate) omitted: usize,
-    /// Files left out to stay within `max_lines` and `budget`.
+    /// Files left out to stay within `max_lines` and `budget`. At least this many when
+    /// `stopped_early` is set.
     pub(crate) omitted_files: usize,
     /// Top-level definitions left out of the files that are shown, for the same reason. Nested
     /// ones are counted in `folded`.
     pub(crate) omitted_symbols: usize,
+    /// The output was full before the last file, so the files after that were not looked for. Absent
+    /// when every file was seen.
+    #[serde(skip_serializing_if = "is_false")]
+    pub(crate) stopped_early: bool,
+    /// What to do about `stopped_early`. For people and agents, may change between releases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hint: Option<&'static str>,
     pub(crate) skipped: Skipped,
     /// Paths that could not be outlined.
     pub(crate) errors: Vec<Problem>,
@@ -248,15 +256,19 @@ impl From<&Error> for Problem {
     }
 }
 
-/// What directory walks left out.
+/// What directory walks and lists of paths left out.
 #[derive(Clone, Copy, Debug, JsonSchema, Serialize)]
 pub(crate) struct Skipped {
     /// Refused by the denylist or a deny pattern.
     pub(crate) denied: usize,
     pub(crate) symlinks: usize,
-    /// Binary, over the size limit, or refused by the operating system.
+    /// Binary, over the size limit, refused by the operating system, or a directory in a list.
     pub(crate) unreadable: usize,
-    /// The walk stopped at `max_files`.
+    /// Paths in the list of `--files-from` where nothing is, such as deleted files. Absent when
+    /// there are none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) missing: usize,
+    /// The walk or the list stopped at `max_files`.
     pub(crate) file_limit_reached: bool,
 }
 
@@ -266,6 +278,7 @@ impl From<symcut_core::Skipped> for Skipped {
             denied: skipped.denied,
             symlinks: skipped.symlinks,
             unreadable: skipped.unreadable,
+            missing: skipped.missing,
             file_limit_reached: skipped.file_limit_reached,
         }
     }
@@ -285,4 +298,12 @@ pub(crate) fn schema() -> serde_json::Result<String> {
 )]
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }

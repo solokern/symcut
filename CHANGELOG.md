@@ -3,6 +3,17 @@
 All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- `outline` stops reading when its output is full, so large repositories take no longer than small ones. It
+  says so at the end, and with `stopped_early` and `hint` in JSON
+- `--files-from <list>` for `outline` and `refs` takes the files from a list or from standard input, with `-0`
+  for lists from `git diff -z`. Every path in it passes the same checks as one that is typed
+- `refs` is faster in large repositories and holds only a few files in memory at a time
+- A walk that `max_files` cuts short keeps the first files in path order. Before, files came before
+  directories
+- `symcut-core`: `Workspace::outline_until`, `outline_listed`, `refs_listed`, `path_list` and `PathList`
+
 ## 0.1.0 - 2026-12-31
 
 First release.

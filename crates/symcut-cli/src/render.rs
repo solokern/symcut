@@ -31,7 +31,14 @@ fn outline(f: &mut Formatter<'_>, document: &OutlineDocument) -> fmt::Result {
         counted(document.omitted_symbols, "definition"),
     ];
     let omitted: Vec<String> = omitted.into_iter().flatten().collect();
-    if !omitted.is_empty() {
+    if document.stopped_early {
+        writeln!(
+            f,
+            "… at least {} omitted, walk stopped early \
+             (try a <subdir>, --files-from -, or raise --budget/--max-lines)",
+            omitted.join(" and ")
+        )?;
+    } else if !omitted.is_empty() {
         writeln!(
             f,
             "… {} omitted (narrow to a subdir, add --depth 1, or raise --budget/--max-lines)",
@@ -205,6 +212,7 @@ fn skipped(skipped: Skipped) -> Option<String> {
         (skipped.denied, "denied"),
         (skipped.symlinks, "symlinks"),
         (skipped.unreadable, "unreadable or too large"),
+        (skipped.missing, "missing"),
     ];
     let counts = counts.iter().filter(|(count, _)| *count > 0);
     let mut parts: Vec<String> = counts

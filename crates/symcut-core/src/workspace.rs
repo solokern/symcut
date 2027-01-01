@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{
     borrow::Cow,
-    fs,
+    fs, io,
     path::{Component, Path, PathBuf, absolute},
     sync::Arc,
 };
@@ -39,6 +39,9 @@ pub struct Workspace {
     written: PathBuf,
     /// Absolute, with every symlink resolved.
     real: PathBuf,
+    /// How many names of `written` lead into the workspace. Fewer than all of them when a later one is
+    /// a link that leads back to it.
+    entrance: usize,
     pub(crate) policy: Policy,
 }
 
@@ -95,9 +98,14 @@ impl Workspace {
         if !real.is_dir() {
             return Err(Error::NotADirectory { path: shown });
         }
+        let mut parents: Vec<&Path> = written.ancestors().collect();
+        parents.reverse();
+        let leads_in = |path: &&Path| fs::canonicalize(path).is_ok_and(|p| p == real);
+        let entrance = parents.iter().position(leads_in).map_or(0, |at| at + 1);
         Ok(Self {
             written,
             real,
+            entrance,
             policy,
         })
     }
@@ -171,16 +179,28 @@ impl Workspace {
         })
     }
 
+    /// True for a path that is too long for the system to open, whatever it leads to.
+    pub(crate) fn is_overlong(&self, path: &Path) -> bool {
+        let length = self.written.as_os_str().len() + 1 + path.as_os_str().len();
+        usize::try_from(libc::PATH_MAX).is_ok_and(|max| length >= max)
+    }
+
     /// True when a symlink is met on the way from the workspace directory to `path`, or when one
     /// leads into the workspace past its top. Links above the workspace do not count: `/tmp/app` may
     /// be another name for the workspace `/private/tmp/app`.
     fn is_linked(&self, path: &Path) -> bool {
         let mut at = PathBuf::new();
         let mut is_inside = false;
-        for component in path.components() {
+        // Most paths start with the workspace as it was written, and where that leads is known.
+        let is_usual = self.entrance > 0 && path.starts_with(&self.written);
+        for (index, component) in path.components().enumerate() {
             at.push(component);
             if !is_inside {
-                is_inside = fs::canonicalize(&at).is_ok_and(|p| p == self.real);
+                is_inside = if is_usual {
+                    index + 1 == self.entrance
+                } else {
+                    fs::canonicalize(&at).is_ok_and(|p| p == self.real)
+                };
                 continue;
             }
             match fs::symlink_metadata(&at) {
@@ -209,11 +229,19 @@ impl Workspace {
             return Ok(Vec::new());
         }
         let between = relative.components().count().saturating_sub(1);
+        let mut dirs: Vec<&Path> = path.ancestors().skip(1).take(between).collect();
+        dirs.reverse();
+        // What is below a missing directory is missing too. Halving finds the first one, so that a long
+        // path to nowhere costs no more than a short one.
+        let is_there = |dir: &&Path| {
+            let found = fs::symlink_metadata(dir);
+            !found.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        dirs.truncate(dirs.partition_point(is_there));
         let mut rules = Vec::new();
-        for dir in path.ancestors().skip(1).take(between) {
+        for dir in dirs {
             rules.extend(self.policy.rules_of(dir, &self.shown(dir))?);
         }
-        rules.reverse();
         Ok(rules)
     }
 
@@ -346,8 +374,10 @@ fn names(path: &Path) -> impl Iterator<Item = Cow<'_, str>> {
 /// Where a path that does not exist would be: its closest existing parent without symlinks, and
 /// the rest by name.
 fn would_be(path: &Path) -> PathBuf {
-    let mut parents = path.ancestors().skip(1);
-    let place = parents.find_map(|parent| {
+    let parents: Vec<&Path> = path.ancestors().skip(1).collect();
+    // Closest first. What is below a missing directory is missing too, so halving finds it.
+    let missing = parents.partition_point(|parent| fs::metadata(parent).is_err());
+    let place = parents.get(missing).and_then(|parent| {
         let real = fs::canonicalize(parent).ok()?;
         Some(real.join(path.strip_prefix(parent).ok()?))
     });

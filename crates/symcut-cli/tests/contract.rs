@@ -41,12 +41,19 @@ fn every_document_matches_the_schema() {
         ),
         (".env", ""),
         ("b.py", "from a import A\n"),
+        ("changed.txt", "a.rs\ndeleted.rs\n.env\n"),
     ]);
+    for file in 0..70 {
+        project.write(&format!("many/f{file}.rs"), "fn f() {}\n");
+    }
     for args in [
         &["outline", "."][..],
         &["outline", ".", "--depth", "1"],
         &["outline", ".", "--max-lines", "2"],
+        &["outline", "many", "--budget", "100"],
         &["outline", ".env", "a.rs"],
+        &["outline", "--files-from", "changed.txt"],
+        &["refs", "A", "--files-from", "changed.txt"],
         &["slice", "a.rs", "A", "--context", "1"],
         &["slice", "a.rs", "gone"],
         &["slice", "a.rs", "AA"],
@@ -61,6 +68,11 @@ fn every_document_matches_the_schema() {
             .collect();
         assert_eq!(errors, [""; 0], "{args:?}: {json}");
         assert_eq!(json["schema_version"], 1);
+        // The fields that are there only when they have something to say.
+        let is_short = args.contains(&"many") || args.contains(&"--max-lines");
+        assert_eq!(json.get("stopped_early").is_some(), is_short, "{args:?}");
+        let is_missing = json["skipped"].get("missing").is_some();
+        assert_eq!(is_missing, args.contains(&"changed.txt"), "{args:?}");
     }
     let unknown = serde_json::json!({ "type": "outline", "schema_version": 2 });
     assert!(!validator.is_valid(&unknown));

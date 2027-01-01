@@ -21,6 +21,8 @@ Use:
   `--context 5` adds lines around it
 - `symcut refs <symbol> [path...]`: uses of a name, with the definition around each, in these files and
   directories or everywhere below the current one. `--max 20` limits them
+- `git diff --relative --name-only main...HEAD | symcut outline --files-from -`: only the files that another
+  program names. `refs <symbol> --files-from -` works the same way. Add `-0` for lists from `git diff -z`
 - `symcut config --show`: the settings in force and where each comes from
 - `symcut agent-guide`: instructions to paste into AGENTS.md, CLAUDE.md or .cursorrules
 - `symcut --schema`: the JSON Schema of `--json` output
@@ -32,6 +34,9 @@ Options:
 - `--lang <lang>` narrows `outline` and `refs`, and names the language of a file without an extension
 - `--preset <name>` applies `default`, `strict`, `ios`, `web`, `rust` or `python`
 - `--json` prints versioned JSON
+
+An outline stops reading when its output is full, so its cost does not grow with the repository. It then ends
+with `walk stopped early`, or `"stopped_early": true` in JSON: outline a subdirectory, or pass a list.
 
 `--root`, `--preset` and `--json` work with every command except `agent-guide`.
 

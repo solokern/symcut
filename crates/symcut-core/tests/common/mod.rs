@@ -1,8 +1,9 @@
 //! A scratch project full of files that would give themselves away.
 
 #![allow(
+    dead_code,
     clippy::unwrap_used,
-    reason = "a test should stop at the first surprise"
+    reason = "shared by several test binaries, which should stop at the first surprise"
 )]
 
 use std::{

@@ -1,4 +1,5 @@
-//! What the command refuses to follow or to open, with and without `--root`.
+//! What the command refuses to follow or to open, with and without `--root`, and whether a path is
+//! named or comes from a list.
 
 #![allow(
     clippy::unwrap_used,
@@ -31,6 +32,18 @@ fn assert_all(project: &Project, dir: &str, path: &str, code: i32) {
             assert_eq!(run.code, code, "{dir}: {args:?}: {}{}", run.out, run.err);
             let text = run.out.replace("\"symbol\":\"secret_token\"", "");
             assert_eq!(text.contains("secret_token"), code == 0, "{args:?}: {text}");
+        }
+    }
+    // A list is no way around any of it.
+    for command in [&["outline"][..], &["refs", "secret_token"]] {
+        for (list, null) in [
+            (format!("{path}\n"), None),
+            (format!("{path}\0"), Some("-0")),
+        ] {
+            let args = [command, &["--files-from", "-"], null.as_slice()].concat();
+            let run = project.pipe_in(dir, &args, std::iter::once(list.into_bytes()));
+            assert_eq!(run.code, code, "{dir}: {path}: {args:?}: {}", run.err);
+            assert_eq!(run.out.contains("secret_token"), code == 0, "{path}");
         }
     }
 }
