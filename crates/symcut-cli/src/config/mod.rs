@@ -45,7 +45,7 @@ pub(crate) struct Limits<T: Default> {
     pub(crate) max_refs: T,
     /// Larger files are refused.
     pub(crate) max_file_bytes: T,
-    /// Directory walks stop here.
+    /// The walk or the list stopped at `max_files`.
     pub(crate) max_files: T,
 }
 

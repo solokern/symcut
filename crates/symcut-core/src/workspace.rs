@@ -2,19 +2,14 @@
 
 use crate::{
     Error, Language, Policy, Result,
-    policy::{
-        Local, Place,
-        denylist::{
-            WORKTREE_PARENTS, is_always_denied_in, is_denied_unless_source, is_worktree_parent,
-        },
-    },
+    names::{after_common, leaves_worktree, normalize, refuse_always_denied, refuse_unless_source},
+    policy::Place,
     reader, text,
+    trail::{Known, Trail},
 };
 use std::{
-    borrow::Cow,
-    fs, io,
-    path::{Component, Path, PathBuf, absolute},
-    sync::Arc,
+    fs,
+    path::{Path, PathBuf, absolute},
 };
 
 /// A directory to answer questions about, and the policy for reading below it. Nothing outside it
@@ -39,9 +34,9 @@ pub struct Workspace {
     written: PathBuf,
     /// Absolute, with every symlink resolved.
     real: PathBuf,
-    /// How many names of `written` lead into the workspace. Fewer than all of them when a later one is
-    /// a link that leads back to it.
-    entrance: usize,
+    /// Which name of `written` leads into the workspace. Not the last one when that is a link that
+    /// leads back to it.
+    entrance: Option<usize>,
     pub(crate) policy: Policy,
 }
 
@@ -101,7 +96,7 @@ impl Workspace {
         let mut parents: Vec<&Path> = written.ancestors().collect();
         parents.reverse();
         let leads_in = |path: &&Path| fs::canonicalize(path).is_ok_and(|p| p == real);
-        let entrance = parents.iter().position(leads_in).map_or(0, |at| at + 1);
+        let entrance = parents.iter().position(leads_in);
         Ok(Self {
             written,
             real,
@@ -121,28 +116,33 @@ impl Workspace {
     /// [`Error::SecretDenied`], [`Error::PolicyDenied`], [`Error::OutsideRoot`],
     /// [`Error::SymlinkRefused`], [`Error::InvalidRules`] or [`Error::NotFound`].
     pub fn resolve(&self, input: impl AsRef<Path>) -> Result<Target> {
-        let input = input.as_ref();
-        let shown = text::squeeze(&input.to_string_lossy());
+        self.resolve_with(&mut Known::new(self), input.as_ref())
+    }
+
+    /// Like [`resolve`](Workspace::resolve), for one of many paths that are checked in a row.
+    ///
+    /// No check is left out for a path that is too long to exist, or one that leads nowhere.
+    pub(crate) fn resolve_with(&self, known: &mut Known<'_>, input: &Path) -> Result<Target> {
+        let shown = text::path(input);
         let joined = self.written.join(input);
         let written = normalize(&joined);
         refuse_always_denied(&written, &shown)?;
         let is_outside = |path: &Path| !path.starts_with(&self.real);
-        let found = fs::canonicalize(&joined);
-        if is_outside(&written) && !written.starts_with(&self.written) {
-            // Before any other answer, so that all paths out there look the same. An alias of the
-            // workspace, such as `/tmp` for `/private/tmp`, is not outside.
-            let place = found
-                .as_ref()
-                .map_or_else(|_| would_be(&joined), Clone::clone);
-            if is_outside(&place) {
-                return Err(Error::OutsideRoot { path: shown });
-            }
+        let Trail {
+            place,
+            exists,
+            is_dir,
+            is_linked,
+        } = known.follow(&joined);
+        // Before any other answer, so that all paths out there look the same. An alias of the
+        // workspace, such as `/tmp` for `/private/tmp`, is not outside.
+        if is_outside(&written) && !written.starts_with(&self.written) && is_outside(&place) {
+            return Err(Error::OutsideRoot { path: shown });
         }
         if leaves_worktree(&joined) {
             return Err(Error::SecretDenied { path: shown });
         }
-        let is_linked = self.is_linked(&joined);
-        let is_dir = !is_linked && found.as_ref().is_ok_and(|p| p.is_dir());
+        let is_dir = is_dir && !is_linked;
         if input.is_relative() && !is_dir {
             // Every name the caller typed counts, also one that `..` shares with the workspace.
             refuse_unless_source(input, &shown)?;
@@ -157,60 +157,43 @@ impl Workspace {
             return Err(Error::SymlinkRefused { path: shown });
         }
 
-        let exists = found.is_ok();
-        let path = found.unwrap_or_else(|_| would_be(&joined));
-        refuse_always_denied(&path, &shown)?;
-        if is_outside(&path) {
+        refuse_always_denied(&place, &shown)?;
+        if is_outside(&place) {
             return Err(Error::OutsideRoot { path: shown });
         }
-        if path != mapped {
-            self.screen(&path, is_dir, &shown)?;
+        if place != mapped {
+            self.screen(&place, is_dir, &shown)?;
         }
-        let relative = self.below(&path);
-        self.refuse_locally_denied(&path, &relative, is_dir, &shown)?;
+        let relative = self.below(&place);
+        let at = Place {
+            absolute: &place,
+            relative: &relative,
+            is_dir,
+        };
+        let rules = known.rules_above(&place)?;
+        if let Some(pattern) = rules.iter().find_map(|rules| rules.denying_pattern(at)) {
+            return Err(Error::PolicyDenied {
+                path: shown,
+                pattern: pattern.to_owned(),
+            });
+        }
         if !exists {
             return Err(Error::NotFound { path: shown });
         }
         Ok(Target {
-            shown: self.shown(&path),
+            shown: self.shown(&place),
             relative,
-            path,
+            path: place,
             is_dir,
         })
     }
 
-    /// True for a path that is too long for the system to open, whatever it leads to.
-    pub(crate) fn is_overlong(&self, path: &Path) -> bool {
-        let length = self.written.as_os_str().len() + 1 + path.as_os_str().len();
-        usize::try_from(libc::PATH_MAX).is_ok_and(|max| length >= max)
-    }
-
-    /// True when a symlink is met on the way from the workspace directory to `path`, or when one
-    /// leads into the workspace past its top. Links above the workspace do not count: `/tmp/app` may
-    /// be another name for the workspace `/private/tmp/app`.
-    fn is_linked(&self, path: &Path) -> bool {
-        let mut at = PathBuf::new();
-        let mut is_inside = false;
-        // Most paths start with the workspace as it was written, and where that leads is known.
-        let is_usual = self.entrance > 0 && path.starts_with(&self.written);
-        for (index, component) in path.components().enumerate() {
-            at.push(component);
-            if !is_inside {
-                is_inside = if is_usual {
-                    index + 1 == self.entrance
-                } else {
-                    fs::canonicalize(&at).is_ok_and(|p| p == self.real)
-                };
-                continue;
-            }
-            match fs::symlink_metadata(&at) {
-                Ok(meta) if meta.is_symlink() => return true,
-                Ok(_) => {}
-                // Nothing here, so nothing below it either.
-                Err(_) => return false,
-            }
-        }
-        !is_inside
+    /// Which name of `path` leads into the workspace, counted from zero. `None` when that takes a
+    /// look at the disk. Most paths start with the workspace as it was written, and where that leads
+    /// is known.
+    pub(crate) fn entrance(&self, path: &Path) -> Option<usize> {
+        let is_usual = path.starts_with(&self.written);
+        self.entrance.filter(|_| is_usual)
     }
 
     /// How a path without symlinks is displayed: relative to the workspace when inside it.
@@ -220,52 +203,6 @@ impl Workspace {
             Ok(inside) => text::squeeze(&inside.to_string_lossy()),
             Err(_) => text::squeeze(&path.to_string_lossy()),
         }
-    }
-
-    /// The rules of the directories between the workspace and `path`, outermost first. The
-    /// workspace directory and `path` itself are not among them.
-    pub(crate) fn rules_above(&self, path: &Path, relative: &Path) -> Result<Vec<Arc<Local>>> {
-        if self.policy.local_file().is_none() {
-            return Ok(Vec::new());
-        }
-        let between = relative.components().count().saturating_sub(1);
-        let mut dirs: Vec<&Path> = path.ancestors().skip(1).take(between).collect();
-        dirs.reverse();
-        // What is below a missing directory is missing too. Halving finds the first one, so that a long
-        // path to nowhere costs no more than a short one.
-        let is_there = |dir: &&Path| {
-            let found = fs::symlink_metadata(dir);
-            !found.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        };
-        dirs.truncate(dirs.partition_point(is_there));
-        let mut rules = Vec::new();
-        for dir in dirs {
-            rules.extend(self.policy.rules_of(dir, &self.shown(dir))?);
-        }
-        Ok(rules)
-    }
-
-    fn refuse_locally_denied(
-        &self,
-        path: &Path,
-        relative: &Path,
-        is_dir: bool,
-        shown: &str,
-    ) -> Result<()> {
-        let place = Place {
-            absolute: path,
-            relative,
-            is_dir,
-        };
-        for rules in self.rules_above(path, relative)? {
-            if let Some(pattern) = rules.denying_pattern(place) {
-                return Err(Error::PolicyDenied {
-                    path: shown.to_owned(),
-                    pattern: pattern.to_owned(),
-                });
-            }
-        }
-        Ok(())
     }
 
     /// The workspace directory, absolute and without symlinks.
@@ -314,139 +251,5 @@ impl Workspace {
             .into_iter()
             .min_by_key(|p| p.components().count());
         shortest.unwrap_or_default()
-    }
-}
-
-/// True for files that tier 2 of the denylist lets through.
-pub(crate) fn is_source(path: &Path) -> bool {
-    Language::from_path(path).is_some_and(Language::may_name_secrets)
-}
-
-fn refuse_always_denied(path: &Path, shown: &str) -> Result<()> {
-    let names: Vec<_> = names(path).collect();
-    let mut directory = "";
-    for (index, name) in names.iter().enumerate() {
-        let from_here = names.get(index..).unwrap_or_default();
-        if is_always_denied_in(directory, name) && !leads_into_worktree(from_here, path) {
-            return Err(Error::SecretDenied {
-                path: shown.to_owned(),
-            });
-        }
-        directory = name;
-    }
-    Ok(())
-}
-
-/// True when `names`, the last ones of `path`, begin with an agent's directory that is only passed
-/// on the way into a worktree. A file right in `worktrees/` is not in one.
-fn leads_into_worktree(names: &[Cow<'_, str>], path: &Path) -> bool {
-    let [home, parent, _worktree, inside @ ..] = names else {
-        return false;
-    };
-    is_worktree_parent(home, parent) && (!inside.is_empty() || path.is_dir())
-}
-
-/// True when a `..` in `path` steps out of an agent's worktree, back to where its logins are.
-fn leaves_worktree(path: &Path) -> bool {
-    let mut at = PathBuf::new();
-    path.components().any(|component| {
-        step(&mut at, component);
-        component == Component::ParentDir && WORKTREE_PARENTS.iter().any(|p| at.ends_with(p))
-    })
-}
-
-fn refuse_unless_source(path: &Path, shown: &str) -> Result<()> {
-    if !is_source(path) && names(path).any(|n| is_denied_unless_source(&n)) {
-        return Err(Error::SecretDenied {
-            path: shown.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-fn names(path: &Path) -> impl Iterator<Item = Cow<'_, str>> {
-    path.components().filter_map(|c| match c {
-        Component::Normal(name) => Some(name.to_string_lossy()),
-        _ => None,
-    })
-}
-
-/// Where a path that does not exist would be: its closest existing parent without symlinks, and
-/// the rest by name.
-fn would_be(path: &Path) -> PathBuf {
-    let parents: Vec<&Path> = path.ancestors().skip(1).collect();
-    // Closest first. What is below a missing directory is missing too, so halving finds it.
-    let missing = parents.partition_point(|parent| fs::metadata(parent).is_err());
-    let place = parents.get(missing).and_then(|parent| {
-        let real = fs::canonicalize(parent).ok()?;
-        Some(real.join(path.strip_prefix(parent).ok()?))
-    });
-    normalize(place.as_deref().unwrap_or(path))
-}
-
-/// Resolves `.` and `..` without looking at the disk.
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        step(&mut out, component);
-    }
-    out
-}
-
-fn step(at: &mut PathBuf, component: Component<'_>) {
-    match component {
-        Component::CurDir => {}
-        Component::ParentDir => {
-            let _ = at.pop();
-        }
-        _ => at.push(component),
-    }
-}
-
-fn after_common(base: &Path, path: &Path) -> PathBuf {
-    let mut rest = path.components();
-    for shared in base.components() {
-        let mut next = rest.clone();
-        if next.next() != Some(shared) {
-            break;
-        }
-        rest = next;
-    }
-    rest.as_path().to_path_buf()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dots_are_resolved_by_name() {
-        assert_eq!(normalize(Path::new("/a/./b/../c")), Path::new("/a/c"));
-        assert_eq!(normalize(Path::new("/../../a")), Path::new("/a"));
-    }
-
-    #[test]
-    fn the_way_out_of_a_worktree_is_noticed() {
-        for (path, leaves) in [
-            ("/r/.claude/worktrees/a/src/../b.rs", false),
-            ("/r/.claude/worktrees/a/../b/c.rs", true),
-            ("/r/.codex/worktrees/a/b/../../../auth", true),
-            ("/r/worktrees/a/../b/c.rs", false),
-            ("/r/.claude/worktrees/a/b.rs", false),
-        ] {
-            assert_eq!(leaves_worktree(Path::new(path)), leaves, "{path}");
-        }
-    }
-
-    #[test]
-    fn only_names_beyond_the_shared_part_count() {
-        let rest = |base: &str, path: &str| after_common(Path::new(base), Path::new(path));
-        assert_eq!(
-            rest("/srv/a/app", "/srv/a/app/src/x.rs"),
-            Path::new("src/x.rs")
-        );
-        assert_eq!(rest("/srv/a/app", "/srv/a/lib/x.rs"), Path::new("lib/x.rs"));
-        assert_eq!(rest("/srv/a/app", "/srv"), Path::new(""));
-        assert!(!rest("/srv", "/etc/hosts").has_root());
     }
 }

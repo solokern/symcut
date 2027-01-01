@@ -36,6 +36,19 @@ pub(crate) struct Local {
     denied: Option<Patterns>,
 }
 
+/// Why the rules of a directory cannot be used. See [`Error::InvalidRules`].
+#[derive(Clone, Debug)]
+pub(crate) struct InvalidRules {
+    path: String,
+    reason: String,
+}
+
+impl From<InvalidRules> for Error {
+    fn from(InvalidRules { path, reason }: InvalidRules) -> Self {
+        Self::InvalidRules { path, reason }
+    }
+}
+
 impl Local {
     pub(crate) fn ignores(&self, path: Place<'_>) -> bool {
         self.ignored.as_ref().is_some_and(|p| p.matching(path))
@@ -82,7 +95,11 @@ impl Policy {
     }
 
     /// The rules that `dir` brings along. `shown` is what it is called in errors.
-    pub(crate) fn rules_of(&self, dir: &Path, shown: &str) -> Result<Option<Arc<Local>>> {
+    pub(crate) fn rules_of(
+        &self,
+        dir: &Path,
+        shown: &str,
+    ) -> Result<Option<Arc<Local>>, InvalidRules> {
         let Some(source) = self.local else {
             return Ok(None);
         };
@@ -110,9 +127,9 @@ impl Policy {
     }
 }
 
-fn invalid(source: Source, dir: &str, reason: &str) -> Error {
+fn invalid(source: Source, dir: &str, reason: &str) -> InvalidRules {
     let path = Path::new(dir).join(source.file);
-    Error::InvalidRules {
+    InvalidRules {
         path: text::squeeze(&path.to_string_lossy()),
         reason: reason.to_owned(),
     }

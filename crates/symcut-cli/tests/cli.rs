@@ -330,3 +330,59 @@ fn control_characters_do_not_reach_the_terminal() {
             .contains('\u{1b}')
     );
 }
+
+#[test]
+fn marks_that_turn_text_around_do_not_reach_the_terminal() {
+    let marks = "\u{061c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\
+                 \u{2066}\u{2067}\u{2068}\u{2069}";
+    let name = "safe_\u{202e}sr.txt.rs";
+    let code = format!("fn load() {{\n\t// {marks}admin\n}}\n");
+    let project = Project::new(&[("sub/a.rs", ""), (name, &code)]);
+    for (args, code) in [
+        (&["outline", "."][..], 0),
+        (&["outline", name], 0),
+        (&["slice", name, "load"], 0),
+        (&["slice", name, "lo\u{202e}ad"], 1),
+        (&["refs", "admin"], 0),
+        (&["refs", "admin", name], 0),
+        (&["outline", "gone\u{202e}.rs"], 1),
+        (&["outline", "../\u{202e}evil.rs"], 3),
+        (&["refs", "x", "\u{2066}.env"], 3),
+    ] {
+        for form in [&[][..], &["--json"]] {
+            let run = project.run(&[args, form].concat());
+            assert_eq!(run.code, code, "{args:?}: {}", run.err);
+            for shown in [&run.out, &run.err] {
+                assert!(
+                    !shown.contains(|c| marks.contains(c)),
+                    "{args:?}: {shown:?}"
+                );
+            }
+        }
+    }
+    let run = project.run(&["slice", name, "load"]);
+    assert!(run.out.contains("\n\t// admin\n}"), "{:?}", run.out);
+    let listed = project.pipe(
+        &["outline", "--files-from", "-"],
+        "../\u{202e}evil.rs".as_bytes(),
+    );
+    assert_eq!(
+        listed.err,
+        "symcut: OUTSIDE_ROOT: ../ evil.rs is outside the root\n"
+    );
+    // A program still gets the code as it is.
+    let json = project.run(&["slice", name, "load", "--json"]).json();
+    assert!(json["matches"][0]["code"].as_str().unwrap().contains(marks));
+}
+
+#[test]
+fn a_definition_on_a_giant_line_is_found_behind_its_uses() {
+    let filler = "x();".repeat(70 * 1024 / 4);
+    for uses in [1, 300] {
+        let uses = "target(); ".repeat(uses);
+        let text = format!("var a = 0; {uses}function target() {{ {filler} }}\n");
+        let project = Project::new(&[("bundle.js", &text)]);
+        let run = project.run(&["refs", "target"]);
+        assert!(run.out.starts_with("bundle.js\n 1 def "), "{:.40}", run.out);
+    }
+}
